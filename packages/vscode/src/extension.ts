@@ -258,6 +258,8 @@ export async function activate(
     apiVersion: 1,
     getTerminalIdentity: (terminal) => treeTYController.getTerminalIdentity(terminal),
     getTerminal: (target) => treeTYController.getTerminal(target),
+    ensureTerminalSession: (target) => treeTYController.ensureTerminalSession(target),
+    getTerminalLink: (identity) => treeTYController.getTerminalLink(identity),
   };
 }
 

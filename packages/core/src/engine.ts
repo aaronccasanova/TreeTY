@@ -87,7 +87,21 @@ export class TreeTYEngine implements Disposable {
       return true;
     }
 
-    return await this.createTerminalSession(terminalNode, true);
+    return (await this.createTerminalSession(terminalNode, true)) !== undefined;
+  }
+
+  /** Returns the existing or newly created host session ID without revealing it. */
+  public async ensureTerminalSession(nodeId: string): Promise<string | undefined> {
+    if (this.disposed) return undefined;
+
+    const terminalNode = this.getTerminalNode(nodeId);
+    const terminalSessionState = this.getTerminalSessionState(nodeId);
+
+    if (terminalSessionState.hostSessionId) {
+      return terminalSessionState.hostSessionId;
+    }
+
+    return await this.createTerminalSession(terminalNode, false);
   }
 
   public async reconcile(
@@ -145,7 +159,7 @@ export class TreeTYEngine implements Disposable {
 
     this.terminalSessionStore.setTerminalSessionState(nodeId, "stopped");
 
-    return await this.createTerminalSession(terminalNode, true);
+    return (await this.createTerminalSession(terminalNode, true)) !== undefined;
   }
 
   public stopTerminal(nodeId: string): void {
@@ -188,8 +202,8 @@ export class TreeTYEngine implements Disposable {
   private async createTerminalSession(
     terminalNode: ResolvedTreeTerminal,
     revealTerminal: boolean,
-  ): Promise<boolean> {
-    if (this.disposed) return false;
+  ): Promise<string | undefined> {
+    if (this.disposed) return undefined;
 
     let terminalSessionCreation = this.terminalSessionCreationByNodeId.get(
       terminalNode.id,
@@ -214,13 +228,18 @@ export class TreeTYEngine implements Disposable {
     try {
       const hostedTerminalSession = await terminalSessionCreation.promise;
 
-      if (!hostedTerminalSession || terminalSessionCreation.abortController.signal.aborted) return false;
+      if (
+        !hostedTerminalSession ||
+        terminalSessionCreation.abortController.signal.aborted
+      ) {
+        return undefined;
+      }
 
       if (revealTerminal) {
         this.terminalHost.revealSession(hostedTerminalSession.id);
       }
 
-      return true;
+      return hostedTerminalSession.id;
     } finally {
       if (
         this.terminalSessionCreationByNodeId.get(terminalNode.id) ===

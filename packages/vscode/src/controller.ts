@@ -37,7 +37,7 @@ import { collapseMoveTree } from "./move-tree-state";
 import type { MoveTreeEditorState } from "./move-tree-state";
 import { resolveCommandNodeEntry, parseNodeCommandTarget } from "./node-command-target";
 import { resolveNodeSearchEntry } from "./node-search";
-import type { TerminalIdentity, TerminalTarget } from "./public-api";
+import type { TerminalIdentity, TerminalNodeTarget, TerminalTarget } from "./public-api";
 import { revealTerminalLink } from "./terminal-links";
 import type { TerminalLinkManager, TerminalLinkTarget } from "./terminal-links";
 import type { TerminalRecoveryRegistry } from "./terminal-recovery";
@@ -622,6 +622,67 @@ export class TreeTYController implements WorkspaceModelSource, vscode.Disposable
     if (workspaceModels.length !== 1 || workspaceModel?.kind !== "configured") return undefined;
 
     return workspaceModel.vscodeTerminalHost.getTerminal({ ...target, configFile: workspaceModel.configFileUri.fsPath });
+  }
+
+  public async ensureTerminalSession(target: TerminalNodeTarget): Promise<TerminalIdentity | undefined> {
+    const nodeCommandTarget = parseNodeCommandTarget(target);
+
+    if (nodeCommandTarget.configFile === undefined) throw new Error("Supply an absolute configFile path.");
+    if ("sessionId" in nodeCommandTarget) throw new Error("ensureTerminalSession accepts a leaf target without sessionId.");
+
+    // Snapshot caller-owned input before awaiting configuration reload or launch.
+    const terminalNodeTarget = {
+      configFile: path.normalize(nodeCommandTarget.configFile),
+      nodeId: nodeCommandTarget.nodeId,
+    };
+
+    await this.workspaceReloadPromise;
+
+    if (this.disposed) return undefined;
+
+    const nodeTreeEntry = resolveCommandNodeEntry(this.workspaceModels, terminalNodeTarget);
+
+    if (nodeTreeEntry.treeNode.kind !== "terminal") throw new Error("The target must be a terminal node.");
+
+    // Quiet startup deliberately skips Open's attention, Explorer, reveal, and recovery prompt behavior.
+    const hostSessionId = await nodeTreeEntry.workspaceModel.treeTYEngine.ensureTerminalSession(terminalNodeTarget.nodeId);
+
+    if (hostSessionId === undefined || this.disposed ||
+      !this.workspaceModels.includes(nodeTreeEntry.workspaceModel)) return undefined;
+
+    const terminalIdentity = { ...terminalNodeTarget, sessionId: hostSessionId };
+    const terminal = await this.getTerminal(terminalIdentity);
+
+    if (this.disposed || !this.workspaceModels.includes(nodeTreeEntry.workspaceModel)) return undefined;
+
+    return terminal ? terminalIdentity : undefined;
+  }
+
+  public async getTerminalLink(identity: TerminalIdentity): Promise<string | undefined> {
+    const nodeCommandTarget = parseNodeCommandTarget(identity);
+
+    if (nodeCommandTarget.configFile === undefined) throw new Error("Supply an absolute configFile path.");
+    if (typeof identity.sessionId !== "string" || identity.sessionId.trim() === "") {
+      throw new Error("Supply a nonempty sessionId for an exact terminal link.");
+    }
+
+    const terminalIdentity = {
+      configFile: path.normalize(nodeCommandTarget.configFile),
+      nodeId: nodeCommandTarget.nodeId,
+      sessionId: identity.sessionId,
+    };
+    const terminal = await this.getTerminal(terminalIdentity);
+
+    if (!terminal) return undefined;
+
+    const terminalLink = await this.terminalLinks.createSessionUri({
+      configUri: vscode.Uri.file(terminalIdentity.configFile).toString(),
+      nodeId: terminalIdentity.nodeId,
+      sessionId: terminalIdentity.sessionId,
+    });
+
+    // URI routing is asynchronous. A closed or replaced run must not produce a usable-looking link.
+    return await this.getTerminal(terminalIdentity) === terminal ? terminalLink : undefined;
   }
 
   public async openTerminal(nodeTreeEntry: NodeTreeEntry): Promise<boolean> {

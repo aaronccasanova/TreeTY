@@ -33,7 +33,7 @@ const extensionCode = buildSync({
   write: false,
 }).outputFiles[0].text;
 
-nodeTest.test("activation waits for startup and exports the versioned terminal lookup API", async (testContext) => {
+nodeTest.test("activation waits for startup and exports the additive versioned terminal API", async (testContext) => {
   const startup = createDeferred();
   const fixture = createFixture(startup.promise);
 
@@ -58,6 +58,8 @@ nodeTest.test("activation waits for startup and exports the versioned terminal l
   const identity = { configFile: fixture.workspaceModel.configFileUri.fsPath, nodeId: "shell", sessionId: "session" };
   const target = { ...identity };
   const lookupArguments = [];
+  const terminalLink = "vscode://treety.treety/open?routed-session=opaque";
+  const sessionTarget = { configFile: identity.configFile, nodeId: identity.nodeId };
 
   fixture.controller.getTerminalIdentity = async (argument) => {
     lookupArguments.push(argument);
@@ -70,11 +72,43 @@ nodeTest.test("activation waits for startup and exports the versioned terminal l
     return terminal;
   };
 
+  fixture.controller.ensureTerminalSession = async (argument) => {
+    lookupArguments.push(argument);
+
+    return identity;
+  };
+  fixture.controller.getTerminalLink = async (argument) => {
+    lookupArguments.push(argument);
+
+    return terminalLink;
+  };
+
   assert.equal(api.apiVersion, 1);
   assert.equal(await api.getTerminalIdentity(terminal), identity);
   assert.equal(await api.getTerminal(target), terminal);
   assert.equal(lookupArguments[0], terminal);
   assert.equal(lookupArguments[1], target);
+  assert.equal(await api.ensureTerminalSession(sessionTarget), identity);
+  assert.equal(await api.getTerminalLink(identity), terminalLink);
+  assert.equal(lookupArguments[2], sessionTarget);
+  assert.equal(lookupArguments[3], identity);
+  assert.deepEqual(fixture.errors, []);
+});
+
+nodeTest.test("terminal API failures reject directly without command error UI", async (testContext) => {
+  const fixture = createFixture();
+
+  testContext.after(() => fixture.extension.deactivate());
+
+  const api = await fixture.extension.activate(fixture.context);
+  const failure = new Error("Unresolved session ownership");
+
+  fixture.controller.ensureTerminalSession = async () => { throw failure; };
+  fixture.controller.getTerminalLink = async () => { throw failure; };
+
+  await assert.rejects(api.ensureTerminalSession({}), error => error === failure);
+  await assert.rejects(api.getTerminalLink({}), error => error === failure);
+  assert.deepEqual(fixture.errors, []);
 });
 
 nodeTest.test("registered node commands resolve raw targets and await their boolean outcomes", async (testContext) => {

@@ -75,6 +75,8 @@ Honor the optional `TerminalLaunchRequest.signal` before creating a process afte
 
 On versions with operation results, await the `Promise<boolean>` from `openTerminal(nodeId)` and `restartTerminal(nodeId)`. `true` means the reveal or launch completed, `false` means cancellation or disposal, and launch errors reject. Use that result rather than a later status read, as a successfully launched process may exit immediately.
 
+`ensureTerminalSession(nodeId)` returns the exact existing or newly created host session ID without revealing it. It shares in-flight launches with Open, returns `undefined` on cancellation or disposal, and propagates launch/ownership errors. A concurrent interactive Open can reveal the shared session. Host adapters verify that exact ID before returning a live identity. Keep native-handle validation and window routing outside core.
+
 Call `treeTYEngine.reconcile(nextResolvedTreeConfig)` for a valid update. Reconciliation retains matching session state and host subscriptions, closes removed terminal sessions, updates definitions used by later launches, and applies newly relevant `onOpen` behavior.
 
 Route every TreeTY-owned `tree.json` and `state.json` mutation through the shared storage helpers. They acquire bounded cooperative locks, recover stale locks, reread after locking, validate the complete result, and atomically replace the file. A successful tree mutation also attempts stale-state pruning without rolling back the tree when state cleanup fails.

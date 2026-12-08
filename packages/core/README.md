@@ -24,6 +24,8 @@ console.log(formatTreeConfigContent(treeConfig));
 
 `TreeTYEngine.openTerminal(nodeId)` and `restartTerminal(nodeId)` return `Promise<boolean>`. `true` means the requested reveal or launch completed, including a short-lived session that exits immediately afterward. `false` means the pending operation was cancelled or the engine was disposed. Launch errors reject. Stop, removal, restart, and disposal can cancel an in-flight launch, so callers should use the returned outcome rather than infer success from a later status read.
 
+`TreeTYEngine.ensureTerminalSession(nodeId)` returns `Promise<string | undefined>` containing the exact existing or newly created host session ID, without calling `revealSession`. It shares in-flight creation and cancellation with Open, returns `undefined` on cancellation or disposal, and propagates host ownership and launch errors. Core doesn't select windows or verify native handles. Host adapters should verify that exact ID before exposing a live-session receipt to callers. A separate concurrent Open can reveal the shared session.
+
 ## Runtime activity
 
 Each local node state can hold `needsAttention: true` and a `sessions` registry keyed by host session ID. Each registered session can hold an `activity` record with `sessionId`, `reporterId`, `processId`, `state: "busy" | "idle"`, and an optional `metadataPath` JSON Pointer. The pointer's value must equal `reporterId`. Activity belongs to one runtime session. Attention belongs to the persistent node and survives close, restart, and activity cleanup.

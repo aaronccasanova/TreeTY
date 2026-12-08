@@ -105,6 +105,29 @@ Including `sessionId` rejects a replacement after restart. Omitting it asks for 
 
 The lookup methods do not launch, reveal, or clear attention. Extension activation itself still applies configured `onOpen` policies. If an exact lookup is absent, do not drop `sessionId` or call `openTerminal` as a fallback. Revalidate after unrelated asynchronous work before acting on a saved identity. See the [public TypeScript contract](https://github.com/aaronccasanova/TreeTY/blob/main/packages/vscode/src/public-api.ts) for the complete types.
 
+## Start without reveal and return a session link
+
+For a quiet launch, activate TreeTY in the intended window and check both `apiVersion === 1` and the presence of `ensureTerminalSession` and `getTerminalLink`. Older API v1 installations only expose lookup methods. Use an explicit `{ configFile, nodeId }` target from the manual leaf's CLI receipt:
+
+```ts
+if (typeof treeTYApi.ensureTerminalSession !== "function" ||
+  typeof treeTYApi.getTerminalLink !== "function") {
+  throw new Error("This TreeTY installation doesn't support quiet startup and session links.");
+}
+
+const terminalIdentity = await treeTYApi.ensureTerminalSession(target);
+
+if (!terminalIdentity) throw new Error("The requested session couldn't be verified after startup.");
+
+const terminalLink = await treeTYApi.getTerminalLink(terminalIdentity);
+```
+
+`ensureTerminalSession` returns the exact verified `{ configFile, nodeId, sessionId }` for the reused or newly created run. It never reveals the terminal, selects its row, requests focus, clears attention, synchronizes Explorer directories, or offers the interactive recovery-forget prompt. Conflicting or uncertain ownership rejects instead of starting a duplicate. Cancellation, disposal, or loss of the resulting run returns `undefined`. Invalid targets reject. Supply a leaf target without `sessionId`. Core retains shared creation/cancellation and stays independent of VS Code window selection. A concurrent interactive Open can still reveal the shared session.
+
+`getTerminalLink` requires all three identity fields and returns an opaque URI or `undefined` when that run cannot be verified. It checks again after asynchronous routing, never falls back to a replacement run, and doesn't write to the clipboard or reveal anything. Unsupported hosts and routing failures reject. Local desktop VS Code is the supported link host. Keep the URI unchanged and don't treat it as a durable leaf link. A link can become stale after return, and clicking it validates the exact run again.
+
+Quiet startup deliberately bypasses the interactive controller's `openTerminal` path, including its attention clearing, Explorer synchronization, and recovery prompt. Do not emulate quiet launch by opening and restoring focus afterward. If either capability is unavailable, report that limitation or use an authorized extension update. Do not silently fall back to interactive Open or temporary `onOpen`.
+
 ## Recover native sessions
 
 New native titles end with `[treety:<token>]`, where the token is 128 random bits encoded as 22 base64url characters using Node.js's built-in cryptography. No new dependency is needed. TreeTY labels use the plain configured name. A TreeTY rename updates configuration without changing the existing native title or token. The next launch uses the new name.
