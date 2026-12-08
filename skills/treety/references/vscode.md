@@ -126,6 +126,8 @@ const terminalLink = await treeTYApi.getTerminalLink(terminalIdentity);
 
 `getTerminalLink` requires all three identity fields and returns an opaque URI or `undefined` when that run cannot be verified. It checks again after asynchronous routing, never falls back to a replacement run, and doesn't write to the clipboard or reveal anything. Unsupported hosts and routing failures reject. Local desktop VS Code is the supported link host. Keep the URI unchanged and don't treat it as a durable leaf link. A link can become stale after return, and clicking it validates the exact run again.
 
+Fresh quiet sessions use VS Code's native background mode (`hideFromUser`), so editor-default creation cannot activate a tab. The leaf and exact session remain discoverable in TreeTY and through the API. Explicit Open or a session link reveals the session using the configured placement. Existing live sessions are reused without hiding or moving them. Still-hidden native terminals are not restored on workspace reopening. Once revealed, ordinary persistence settings apply. Keep existing recovery guards if a hidden handle is not restored. Ordinary Open, restart, and automatic `onOpen` launches retain their creation behavior.
+
 Quiet startup deliberately bypasses the interactive controller's `openTerminal` path, including its attention clearing, Explorer synchronization, and recovery prompt. Do not emulate quiet launch by opening and restoring focus afterward. If either capability is unavailable, report that limitation or use an authorized extension update. Do not silently fall back to interactive Open or temporary `onOpen`.
 
 ## Recover native sessions

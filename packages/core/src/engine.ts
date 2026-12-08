@@ -18,6 +18,11 @@ interface TerminalSessionCreation {
   promise: Promise<HostedTerminalSession | undefined>;
 }
 
+interface TerminalSessionCreationOptions {
+  revealTerminal?: boolean;
+  background?: boolean;
+}
+
 export class TreeTYEngine implements Disposable {
   private terminalNodeById: Map<string, ResolvedTreeTerminal>;
 
@@ -68,7 +73,7 @@ export class TreeTYEngine implements Disposable {
       if (terminalSessionState.hostSessionId) continue;
 
       try {
-        await this.createTerminalSession(terminalNode, false);
+        await this.createTerminalSession(terminalNode);
       } catch {
         continue;
       }
@@ -87,7 +92,9 @@ export class TreeTYEngine implements Disposable {
       return true;
     }
 
-    return (await this.createTerminalSession(terminalNode, true)) !== undefined;
+    return (await this.createTerminalSession(terminalNode, {
+      revealTerminal: true,
+    })) !== undefined;
   }
 
   /** Returns the existing or newly created host session ID without revealing it. */
@@ -101,7 +108,7 @@ export class TreeTYEngine implements Disposable {
       return terminalSessionState.hostSessionId;
     }
 
-    return await this.createTerminalSession(terminalNode, false);
+    return await this.createTerminalSession(terminalNode, { background: true });
   }
 
   public async reconcile(
@@ -138,7 +145,7 @@ export class TreeTYEngine implements Disposable {
       if (terminalSessionState.hostSessionId) continue;
 
       try {
-        await this.createTerminalSession(terminalNode, false);
+        await this.createTerminalSession(terminalNode);
       } catch {
         continue;
       }
@@ -159,7 +166,9 @@ export class TreeTYEngine implements Disposable {
 
     this.terminalSessionStore.setTerminalSessionState(nodeId, "stopped");
 
-    return (await this.createTerminalSession(terminalNode, true)) !== undefined;
+    return (await this.createTerminalSession(terminalNode, {
+      revealTerminal: true,
+    })) !== undefined;
   }
 
   public stopTerminal(nodeId: string): void {
@@ -201,7 +210,7 @@ export class TreeTYEngine implements Disposable {
 
   private async createTerminalSession(
     terminalNode: ResolvedTreeTerminal,
-    revealTerminal: boolean,
+    terminalSessionCreationOptions: TerminalSessionCreationOptions = {},
   ): Promise<string | undefined> {
     if (this.disposed) return undefined;
 
@@ -215,7 +224,11 @@ export class TreeTYEngine implements Disposable {
       terminalSessionCreation = {
         abortController,
         promise: Promise.resolve().then(() =>
-          this.launchTerminalSession(terminalNode, abortController.signal),
+          this.launchTerminalSession(
+            terminalNode,
+            abortController.signal,
+            terminalSessionCreationOptions,
+          ),
         ),
       };
       this.terminalSessionCreationByNodeId.set(
@@ -235,7 +248,8 @@ export class TreeTYEngine implements Disposable {
         return undefined;
       }
 
-      if (revealTerminal) {
+      // Shared launches keep their first request's presentation mode. Reveal is per caller.
+      if (terminalSessionCreationOptions.revealTerminal) {
         this.terminalHost.revealSession(hostedTerminalSession.id);
       }
 
@@ -266,6 +280,7 @@ export class TreeTYEngine implements Disposable {
   private async launchTerminalSession(
     terminalNode: ResolvedTreeTerminal,
     signal: AbortSignal,
+    terminalSessionCreationOptions: TerminalSessionCreationOptions,
   ): Promise<HostedTerminalSession | undefined> {
     if (signal.aborted) return undefined;
 
@@ -278,6 +293,7 @@ export class TreeTYEngine implements Disposable {
         metadata: terminalNode.metadata,
         shell: terminalNode.shell,
         command: terminalNode.command,
+        ...(terminalSessionCreationOptions.background ? { background: true } : {}),
         signal,
       });
 

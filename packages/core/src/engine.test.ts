@@ -142,12 +142,34 @@ test.test("quiet ensure creates a session and reuses its exact identity without 
   assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "session-1");
   assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "session-1");
   assert.equal(terminalHost.terminalLaunchRequests.length, 1);
+  assert.equal(terminalHost.terminalLaunchRequests[0]?.background, true);
   assert.deepEqual(terminalHost.revealedSessionIds, []);
   assert.equal(treeTYEngine.getTerminalSessionState("shell").status, "idle");
 
   assert.equal(await treeTYEngine.openTerminal("shell"), true);
   assert.equal(terminalHost.terminalLaunchRequests.length, 1);
   assert.deepEqual(terminalHost.revealedSessionIds, ["session-1"]);
+});
+
+test.test("open, restart, and automatic startup preserve default host presentation", async () => {
+  const terminalHost = new FakeTerminalHost();
+  const treeTYEngine = new TreeTYEngine(resolvedTreeConfig, terminalHost);
+
+  await treeTYEngine.start();
+
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+  assert.equal(await treeTYEngine.openTerminal("shell"), true);
+  assert.equal(await treeTYEngine.restartTerminal("shell"), true);
+  assert.deepEqual(
+    terminalHost.terminalLaunchRequests.map((terminalLaunchRequest) => terminalLaunchRequest.nodeId),
+    ["worker", "shell", "shell"],
+  );
+
+  for (const terminalLaunchRequest of terminalHost.terminalLaunchRequests) {
+    assert.equal(Object.hasOwn(terminalLaunchRequest, "background"), false);
+  }
+
+  assert.deepEqual(terminalHost.revealedSessionIds, ["session-2", "session-3"]);
 });
 
 test.test("quiet ensure reuses a restored session without changing its activity", async () => {
@@ -229,6 +251,10 @@ test.test("quiet ensure and ordinary open share an in-flight launch without addi
       ),
     );
     assert.equal(terminalHost.terminalLaunchRequests.length, 1);
+    assert.equal(
+      terminalHost.terminalLaunchRequests[0]?.background,
+      commandNames[0] === "ensureTerminalSession" ? true : undefined,
+    );
     assert.deepEqual(
       terminalHost.revealedSessionIds,
       commandNames.filter((commandName) => commandName === "openTerminal").map(() => "session-1"),
@@ -513,6 +539,7 @@ test.test("reconciles node changes without replacing live sessions", async () =>
   );
   assert.equal(terminalHost.closedSessionIds.length, 0);
   assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.nodeId, "worker");
+  assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.background, undefined);
 
   const workerSessionId =
     treeTYEngine.getTerminalSessionState("worker").hostSessionId;

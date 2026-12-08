@@ -14,6 +14,8 @@ export interface TerminalLaunchRequest {
   metadata?: JsonValue;
   shell?: TerminalShellConfig;
   command?: TerminalCommandConfig;
+  /** Create without native presentation or activation. Later revealSession calls remain explicit. */
+  background?: boolean;
   signal?: AbortSignal;
 }
 

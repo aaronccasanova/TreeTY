@@ -61,7 +61,10 @@ nodeTest.test("revealing a native session requests keyboard focus", async (testC
 });
 
 nodeTest.test("the public API quietly creates and reuses a native session and returns its exact routed link", async (testContext) => {
-  const fixture = createFixture({ terminals: [] });
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
   const controllerFixture = createControllerFixture(fixture);
   const activeTerminal = createTerminal({ name: "Unrelated terminal", env: {} });
   const target = { configFile: "/tmp/tree.json", nodeId: "first" };
@@ -93,6 +96,13 @@ nodeTest.test("the public API quietly creates and reuses a native session and re
   assert.equal(terminalLinkQuery.get("windowId"), "opaque-routing-value");
   assert.equal(fixture.resolvedTreeConfig.tree[0].needsAttention, true);
   assert.equal(fixture.vscode.window.activeTerminal, activeTerminal);
+  assert.equal(terminal.creationOptions.hideFromUser, true);
+  assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+  assert.equal(terminal.isHiddenFromUser, true);
+  assert.ok(fixture.vscode.window.terminals.includes(terminal));
+  assert.equal(await controllerFixture.controller.getTerminal(terminalIdentity), terminal);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.deepEqual(fixture.panelTerminals, []);
   assert.deepEqual(terminal.showOptions, []);
   assert.deepEqual(activeTerminal.showOptions, []);
   assert.deepEqual(controllerFixture.uiCalls, []);
@@ -102,6 +112,129 @@ nodeTest.test("the public API quietly creates and reuses a native session and re
   assert.equal(await controllerFixture.controller.getTerminalLink(terminalIdentity), undefined);
   assert.equal(fixture.createdTerminals.length, 1);
   assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("quiet creation with the panel default leaves the first panel terminal inactive and hidden", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "view" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+
+  const terminalIdentity = await controllerFixture.controller.ensureTerminalSession({
+    configFile: "/tmp/tree.json", nodeId: "first",
+  });
+  const terminal = fixture.createdTerminals[0];
+
+  assert.ok(terminalIdentity);
+  assert.equal(fixture.vscode.window.activeTerminal, undefined);
+  assert.equal(terminal.creationOptions.hideFromUser, true);
+  assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+  assert.deepEqual(fixture.panelTerminals, []);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.deepEqual(terminal.showOptions, []);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("ordinary Open reveals a background session in the native default editor without creating another", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+  const target = { configFile: "/tmp/tree.json", nodeId: "first" };
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+
+  const terminalIdentity = await controllerFixture.controller.ensureTerminalSession(target);
+  const terminal = await controllerFixture.controller.getTerminal(terminalIdentity);
+
+  assert.equal(terminal, fixture.createdTerminals[0]);
+  assert.equal(terminal.isHiddenFromUser, true);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.equal(await controllerFixture.controller.openTerminal(
+    await controllerFixture.controller.resolveCommandNodeEntry(target),
+  ), true);
+  assert.equal(fixture.createdTerminals.length, 1);
+  assert.equal(terminal.isHiddenFromUser, false);
+  assert.deepEqual(fixture.editorTerminals, [terminal]);
+  assert.deepEqual(fixture.panelTerminals, []);
+  assert.equal(fixture.vscode.window.activeTerminal, terminal);
+  assert.deepEqual(terminal.showOptions, [false]);
+  assert.deepEqual(controllerFixture.uiCalls, ["attention", "Explorer sync"]);
+});
+
+nodeTest.test("quiet reuse leaves an already visible native session and unrelated active terminal unchanged", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+  const target = { configFile: "/tmp/tree.json", nodeId: "first" };
+  const activeTerminal = createTerminal({ name: "Unrelated terminal", env: {} });
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+  await controllerFixture.controller.openTerminal(
+    await controllerFixture.controller.resolveCommandNodeEntry(target),
+  );
+
+  const terminal = fixture.createdTerminals[0];
+  const terminalIdentity = await fixture.host.getTerminalIdentity(terminal);
+
+  fixture.vscode.window.terminals.push(activeTerminal);
+  fixture.vscode.window.activeTerminal = activeTerminal;
+  controllerFixture.uiCalls.length = 0;
+
+  assert.deepEqual(await controllerFixture.controller.ensureTerminalSession(target), terminalIdentity);
+  assert.equal(fixture.createdTerminals.length, 1);
+  assert.equal(fixture.vscode.window.activeTerminal, activeTerminal);
+  assert.equal(terminal.isHiddenFromUser, false);
+  assert.deepEqual(fixture.editorTerminals, [terminal]);
+  assert.deepEqual(terminal.showOptions, [false]);
+  assert.deepEqual(activeTerminal.showOptions, []);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("ordinary Open, restart, and onOpen preserve native editor creation and persistence options", async (testContext) => {
+  for (const operation of ["open", "restart", "onOpen"]) {
+    await testContext.test(operation, async (operationContext) => {
+      const fixture = createFixture({
+        terminals: [],
+        configuration: { "terminal.integrated.defaultLocation": "editor" },
+      });
+      const controllerFixture = createControllerFixture(fixture);
+
+      operationContext.after(() => controllerFixture.treeTYEngine.dispose());
+
+      if (operation === "onOpen") fixture.resolvedTreeConfig.tree[0].restartPolicy = "onOpen";
+
+      await controllerFixture.treeTYEngine.start();
+
+      if (operation === "open") {
+        await controllerFixture.controller.openTerminal(
+          await controllerFixture.controller.resolveCommandNodeEntry({ configFile: "/tmp/tree.json", nodeId: "first" }),
+        );
+      }
+
+      if (operation === "restart") await controllerFixture.treeTYEngine.restartTerminal("first");
+
+      const terminal = fixture.createdTerminals[0];
+
+      assert.equal(fixture.createdTerminals.length, 1);
+      assert.equal(Object.hasOwn(terminal.creationOptions, "hideFromUser"), false);
+      assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+      assert.equal(terminal.creationOptions.isTransient, false);
+      assert.equal(terminal.isHiddenFromUser, false);
+      assert.deepEqual(fixture.editorTerminals, [terminal]);
+      assert.equal(fixture.vscode.window.activeTerminal, terminal);
+      assert.deepEqual(terminal.showOptions, operation === "onOpen" ? [] : [false]);
+    });
+  }
 });
 
 nodeTest.test("the public API rejects unresolved native ownership without a recovery prompt or duplicate terminal", async (testContext) => {
@@ -1641,6 +1774,8 @@ function createFixture(options = {}) {
   const clearedSessions = [];
   const activityClears = [];
   const createdTerminals = [];
+  const editorTerminals = [];
+  const panelTerminals = [];
   const storage = options.storage ?? createStorage();
   const registry = options.registry ?? new recoveryModule.exports.TerminalRecoveryRegistry(storage, "host", {
     owner: { start: async () => {}, shutdown: async () => {} },
@@ -1715,7 +1850,7 @@ function createFixture(options = {}) {
   host.updateActivity(resolvedTreeConfig, { version: 1, nodes: {} });
 
   const fixture = {
-    host, core, vscode, events, createdTerminals, registry, storage, resolvedTreeConfig,
+    host, core, vscode, events, createdTerminals, editorTerminals, panelTerminals, registry, storage, resolvedTreeConfig,
     TreeTYController: hostModule.exports.TreeTYController,
     TerminalLinkManager: hostModule.exports.TerminalLinkManager,
     TerminalRecoveryError: hostModule.exports.TerminalRecoveryError,
@@ -1746,6 +1881,35 @@ function createFixture(options = {}) {
     };
     vscode.window.terminals.push(terminal);
     createdTerminals.push(terminal);
+
+    // Model VS Code's createTerminal and showBackgroundTerminal UI boundary, not actual desktop focus.
+    // https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/terminal/browser/terminalService.ts
+    terminal.nativeLocation = options.configuration?.["terminal.integrated.defaultLocation"] ?? "view";
+    terminal.isHiddenFromUser = terminalOptions.hideFromUser === true;
+    terminal.show = preserveFocus => {
+      terminal.showOptions.push(preserveFocus);
+      terminal.isHiddenFromUser = false;
+
+      const visibleTerminals = terminal.nativeLocation === "editor" ? editorTerminals : panelTerminals;
+
+      if (!visibleTerminals.includes(terminal)) visibleTerminals.push(terminal);
+
+      vscode.window.activeTerminal = terminal;
+    };
+
+    if (!terminal.isHiddenFromUser && terminal.nativeLocation === "editor") {
+      editorTerminals.push(terminal);
+      vscode.window.activeTerminal = terminal;
+    }
+
+    if (!terminal.isHiddenFromUser && terminal.nativeLocation !== "editor") {
+      // TerminalGroupService.createGroup activates the first panel group even without show().
+      // https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/terminal/browser/terminalGroupService.ts
+      if (panelTerminals.length === 0) vscode.window.activeTerminal = terminal;
+
+      panelTerminals.push(terminal);
+    }
+
     events.open?.(terminal);
 
     return terminal;
