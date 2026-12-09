@@ -8,7 +8,16 @@ import { buildSync } from "esbuild";
 
 const testDirPath = path.dirname(url.fileURLToPath(import.meta.url));
 const hostCode = buildSync({
-  entryPoints: [path.join(testDirPath, "../src/vscode-terminal-host.ts")],
+  stdin: {
+    contents: [
+      'export { VscodeTerminalHost, TerminalRecoveryError } from "./vscode-terminal-host";',
+      'export { TreeTYController } from "./controller";',
+      'export { TerminalLinkManager } from "./terminal-links";',
+    ].join("\n"),
+    resolveDir: path.join(testDirPath, "../src"),
+    sourcefile: "terminal-host-fixture.ts",
+    loader: "ts",
+  },
   bundle: true,
   platform: "node",
   format: "cjs",
@@ -49,6 +58,209 @@ nodeTest.test("revealing a native session requests keyboard focus", async (testC
   fixture.host.revealSession("session-first");
 
   assert.deepEqual(showOptions, [false]);
+});
+
+nodeTest.test("the public API quietly creates and reuses a native session and returns its exact routed link", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+  const activeTerminal = createTerminal({ name: "Unrelated terminal", env: {} });
+  const target = { configFile: "/tmp/tree.json", nodeId: "first" };
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  fixture.resolvedTreeConfig.tree[0].needsAttention = true;
+  fixture.vscode.window.terminals.push(activeTerminal);
+  fixture.vscode.window.activeTerminal = activeTerminal;
+
+  await controllerFixture.treeTYEngine.start();
+
+  const terminalIdentity = await controllerFixture.controller.ensureTerminalSession(target);
+  const terminal = fixture.createdTerminals[0];
+
+  assert.ok(terminalIdentity);
+  assert.equal(terminalIdentity.configFile, target.configFile);
+  assert.equal(terminalIdentity.nodeId, target.nodeId);
+  assert.equal(terminalIdentity.sessionId, controllerFixture.treeTYEngine.getTerminalSessionState("first").hostSessionId);
+  assert.deepEqual(await fixture.host.getTerminalIdentity(terminal), terminalIdentity);
+  assert.deepEqual(await controllerFixture.controller.ensureTerminalSession(target), terminalIdentity);
+  assert.equal(fixture.createdTerminals.length, 1);
+
+  const terminalLink = await controllerFixture.controller.getTerminalLink(terminalIdentity);
+  const terminalLinkQuery = new URL(terminalLink).searchParams;
+
+  assert.equal(terminalLinkQuery.get("configUri"), "file:///tmp/tree.json");
+  assert.equal(terminalLinkQuery.get("nodeId"), terminalIdentity.nodeId);
+  assert.equal(terminalLinkQuery.get("sessionId"), terminalIdentity.sessionId);
+  assert.equal(terminalLinkQuery.get("windowId"), "opaque-routing-value");
+  assert.equal(fixture.resolvedTreeConfig.tree[0].needsAttention, true);
+  assert.equal(fixture.vscode.window.activeTerminal, activeTerminal);
+  assert.equal(terminal.creationOptions.hideFromUser, true);
+  assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+  assert.equal(terminal.isHiddenFromUser, true);
+  assert.ok(fixture.vscode.window.terminals.includes(terminal));
+  assert.equal(await controllerFixture.controller.getTerminal(terminalIdentity), terminal);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.deepEqual(fixture.panelTerminals, []);
+  assert.deepEqual(terminal.showOptions, []);
+  assert.deepEqual(activeTerminal.showOptions, []);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+
+  fixture.close(terminal);
+
+  assert.equal(await controllerFixture.controller.getTerminalLink(terminalIdentity), undefined);
+  assert.equal(fixture.createdTerminals.length, 1);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("quiet creation with the panel default leaves the first panel terminal inactive and hidden", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "view" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+
+  const terminalIdentity = await controllerFixture.controller.ensureTerminalSession({
+    configFile: "/tmp/tree.json", nodeId: "first",
+  });
+  const terminal = fixture.createdTerminals[0];
+
+  assert.ok(terminalIdentity);
+  assert.equal(fixture.vscode.window.activeTerminal, undefined);
+  assert.equal(terminal.creationOptions.hideFromUser, true);
+  assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+  assert.deepEqual(fixture.panelTerminals, []);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.deepEqual(terminal.showOptions, []);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("ordinary Open reveals a background session in the native default editor without creating another", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+  const target = { configFile: "/tmp/tree.json", nodeId: "first" };
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+
+  const terminalIdentity = await controllerFixture.controller.ensureTerminalSession(target);
+  const terminal = await controllerFixture.controller.getTerminal(terminalIdentity);
+
+  assert.equal(terminal, fixture.createdTerminals[0]);
+  assert.equal(terminal.isHiddenFromUser, true);
+  assert.deepEqual(fixture.editorTerminals, []);
+  assert.equal(await controllerFixture.controller.openTerminal(
+    await controllerFixture.controller.resolveCommandNodeEntry(target),
+  ), true);
+  assert.equal(fixture.createdTerminals.length, 1);
+  assert.equal(terminal.isHiddenFromUser, false);
+  assert.deepEqual(fixture.editorTerminals, [terminal]);
+  assert.deepEqual(fixture.panelTerminals, []);
+  assert.equal(fixture.vscode.window.activeTerminal, terminal);
+  assert.deepEqual(terminal.showOptions, [false]);
+  assert.deepEqual(controllerFixture.uiCalls, ["attention", "Explorer sync"]);
+});
+
+nodeTest.test("quiet reuse leaves an already visible native session and unrelated active terminal unchanged", async (testContext) => {
+  const fixture = createFixture({
+    terminals: [],
+    configuration: { "terminal.integrated.defaultLocation": "editor" },
+  });
+  const controllerFixture = createControllerFixture(fixture);
+  const target = { configFile: "/tmp/tree.json", nodeId: "first" };
+  const activeTerminal = createTerminal({ name: "Unrelated terminal", env: {} });
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  await controllerFixture.treeTYEngine.start();
+  await controllerFixture.controller.openTerminal(
+    await controllerFixture.controller.resolveCommandNodeEntry(target),
+  );
+
+  const terminal = fixture.createdTerminals[0];
+  const terminalIdentity = await fixture.host.getTerminalIdentity(terminal);
+
+  fixture.vscode.window.terminals.push(activeTerminal);
+  fixture.vscode.window.activeTerminal = activeTerminal;
+  controllerFixture.uiCalls.length = 0;
+
+  assert.deepEqual(await controllerFixture.controller.ensureTerminalSession(target), terminalIdentity);
+  assert.equal(fixture.createdTerminals.length, 1);
+  assert.equal(fixture.vscode.window.activeTerminal, activeTerminal);
+  assert.equal(terminal.isHiddenFromUser, false);
+  assert.deepEqual(fixture.editorTerminals, [terminal]);
+  assert.deepEqual(terminal.showOptions, [false]);
+  assert.deepEqual(activeTerminal.showOptions, []);
+  assert.deepEqual(controllerFixture.uiCalls, []);
+});
+
+nodeTest.test("ordinary Open, restart, and onOpen preserve native editor creation and persistence options", async (testContext) => {
+  for (const operation of ["open", "restart", "onOpen"]) {
+    await testContext.test(operation, async (operationContext) => {
+      const fixture = createFixture({
+        terminals: [],
+        configuration: { "terminal.integrated.defaultLocation": "editor" },
+      });
+      const controllerFixture = createControllerFixture(fixture);
+
+      operationContext.after(() => controllerFixture.treeTYEngine.dispose());
+
+      if (operation === "onOpen") fixture.resolvedTreeConfig.tree[0].restartPolicy = "onOpen";
+
+      await controllerFixture.treeTYEngine.start();
+
+      if (operation === "open") {
+        await controllerFixture.controller.openTerminal(
+          await controllerFixture.controller.resolveCommandNodeEntry({ configFile: "/tmp/tree.json", nodeId: "first" }),
+        );
+      }
+
+      if (operation === "restart") await controllerFixture.treeTYEngine.restartTerminal("first");
+
+      const terminal = fixture.createdTerminals[0];
+
+      assert.equal(fixture.createdTerminals.length, 1);
+      assert.equal(Object.hasOwn(terminal.creationOptions, "hideFromUser"), false);
+      assert.equal(Object.hasOwn(terminal.creationOptions, "location"), false);
+      assert.equal(terminal.creationOptions.isTransient, false);
+      assert.equal(terminal.isHiddenFromUser, false);
+      assert.deepEqual(fixture.editorTerminals, [terminal]);
+      assert.equal(fixture.vscode.window.activeTerminal, terminal);
+      assert.deepEqual(terminal.showOptions, operation === "onOpen" ? [] : [false]);
+    });
+  }
+});
+
+nodeTest.test("the public API rejects unresolved native ownership without a recovery prompt or duplicate terminal", async (testContext) => {
+  const fixture = createFixture();
+  const restoredTerminal = fixture.terminals[0];
+  const recoveryRecord = await markRestoredTerminal(fixture, restoredTerminal, "first");
+  const controllerFixture = createControllerFixture(fixture);
+
+  testContext.after(() => controllerFixture.treeTYEngine.dispose());
+  restoredTerminal.name = "User renamed the terminal";
+  fixture.resolvedTreeConfig.tree[0].needsAttention = true;
+  fixture.vscode.window.activeTerminal = restoredTerminal;
+
+  await controllerFixture.treeTYEngine.start();
+  await assert.rejects(
+    controllerFixture.controller.ensureTerminalSession({ configFile: "/tmp/tree.json", nodeId: "first" }),
+    error => error instanceof fixture.TerminalRecoveryError && error.canForget,
+  );
+
+  assert.equal(fixture.createdTerminals.length, 0);
+  assert.equal(controllerFixture.treeTYEngine.getTerminalSessionState("first").hostSessionId, undefined);
+  assert.ok(fixture.registry.getRecord(recoveryRecord.token));
+  assert.equal(fixture.resolvedTreeConfig.tree[0].needsAttention, true);
+  assert.equal(fixture.vscode.window.activeTerminal, restoredTerminal);
+  assert.ok(fixture.terminals.every(terminal => terminal.showOptions.length === 0));
+  assert.deepEqual(controllerFixture.uiCalls, []);
 });
 
 nodeTest.test("does not recover a terminal that closes while its registration waits", async (testContext) => {
@@ -1562,6 +1774,8 @@ function createFixture(options = {}) {
   const clearedSessions = [];
   const activityClears = [];
   const createdTerminals = [];
+  const editorTerminals = [];
+  const panelTerminals = [];
   const storage = options.storage ?? createStorage();
   const registry = options.registry ?? new recoveryModule.exports.TerminalRecoveryRegistry(storage, "host", {
     owner: { start: async () => {}, shutdown: async () => {} },
@@ -1636,7 +1850,10 @@ function createFixture(options = {}) {
   host.updateActivity(resolvedTreeConfig, { version: 1, nodes: {} });
 
   const fixture = {
-    host, core, vscode, events, createdTerminals, registry, storage, resolvedTreeConfig,
+    host, core, vscode, events, createdTerminals, editorTerminals, panelTerminals, registry, storage, resolvedTreeConfig,
+    TreeTYController: hostModule.exports.TreeTYController,
+    TerminalLinkManager: hostModule.exports.TerminalLinkManager,
+    TerminalRecoveryError: hostModule.exports.TerminalRecoveryError,
     registeredSessions, clearedSessions, activityClears,
     get terminals() { return vscode.window.terminals; },
     close(terminal, reason = vscode.TerminalExitReason.Process) {
@@ -1664,12 +1881,78 @@ function createFixture(options = {}) {
     };
     vscode.window.terminals.push(terminal);
     createdTerminals.push(terminal);
+
+    // Model VS Code's createTerminal and showBackgroundTerminal UI boundary, not actual desktop focus.
+    // https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/terminal/browser/terminalService.ts
+    terminal.nativeLocation = options.configuration?.["terminal.integrated.defaultLocation"] ?? "view";
+    terminal.isHiddenFromUser = terminalOptions.hideFromUser === true;
+    terminal.show = preserveFocus => {
+      terminal.showOptions.push(preserveFocus);
+      terminal.isHiddenFromUser = false;
+
+      const visibleTerminals = terminal.nativeLocation === "editor" ? editorTerminals : panelTerminals;
+
+      if (!visibleTerminals.includes(terminal)) visibleTerminals.push(terminal);
+
+      vscode.window.activeTerminal = terminal;
+    };
+
+    if (!terminal.isHiddenFromUser && terminal.nativeLocation === "editor") {
+      editorTerminals.push(terminal);
+      vscode.window.activeTerminal = terminal;
+    }
+
+    if (!terminal.isHiddenFromUser && terminal.nativeLocation !== "editor") {
+      // TerminalGroupService.createGroup activates the first panel group even without show().
+      // https://github.com/microsoft/vscode/blob/1.149.0/src/vs/workbench/contrib/terminal/browser/terminalGroupService.ts
+      if (panelTerminals.length === 0) vscode.window.activeTerminal = terminal;
+
+      panelTerminals.push(terminal);
+    }
+
     events.open?.(terminal);
 
     return terminal;
   };
 
   return fixture;
+}
+
+function createControllerFixture(fixture) {
+  const uiCalls = [];
+  const treeTYEngine = new engineModule.exports.TreeTYEngine(fixture.resolvedTreeConfig, fixture.host);
+  const terminalLinks = new fixture.TerminalLinkManager({
+    extensionId: "TreeTY.treety",
+    uriScheme: "vscode",
+    resolveExternalUri: async terminalLinkUri =>
+      `vscode://treety.treety/open?${terminalLinkUri.query}&windowId=opaque-routing-value`,
+  });
+  const controller = Object.create(fixture.TreeTYController.prototype);
+
+  controller.workspaceModels = [{
+    kind: "configured",
+    id: "workspace",
+    configFileUri: { fsPath: "/tmp/tree.json" },
+    resolvedTreeConfig: fixture.resolvedTreeConfig,
+    treeTYEngine,
+    vscodeTerminalHost: fixture.host,
+  }];
+  controller.workspaceReloadPromise = Promise.resolve();
+  controller.disposed = false;
+  controller.terminalLinks = terminalLinks;
+  controller.revealNode = async () => { uiCalls.push("reveal node"); };
+  controller.setTerminalAttention = async () => { uiCalls.push("attention"); };
+  controller.syncExplorerDirectory = async () => { uiCalls.push("Explorer sync"); };
+  fixture.host.terminalLinks = terminalLinks;
+  fixture.vscode.Uri.file = filePath => ({
+    fsPath: filePath,
+    toString: () => url.pathToFileURL(filePath).toString(),
+  });
+  fixture.vscode.window.showWarningMessage = async () => { uiCalls.push("warning"); };
+  fixture.vscode.window.setStatusBarMessage = () => { uiCalls.push("status bar"); };
+  fixture.vscode.env = { clipboard: { writeText: async () => { uiCalls.push("clipboard"); } } };
+
+  return { controller, treeTYEngine, uiCalls };
 }
 
 function createTerminal(terminalOptions) {

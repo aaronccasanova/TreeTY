@@ -130,6 +130,186 @@ test.test("reattaches restored sessions and reveals them without duplication", a
   assert.equal(treeTYEngine.getTerminalSessionState("worker").status, "running");
 });
 
+test.test("quiet ensure creates a session and reuses its exact identity without revealing", async () => {
+  const terminalHost = new FakeTerminalHost();
+  const treeTYEngine = new TreeTYEngine({
+    ...resolvedTreeConfig,
+    tree: resolvedTreeConfig.tree.filter((treeNode) => treeNode.id === "shell"),
+  }, terminalHost);
+
+  await treeTYEngine.start();
+
+  assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "session-1");
+  assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "session-1");
+  assert.equal(terminalHost.terminalLaunchRequests.length, 1);
+  assert.equal(terminalHost.terminalLaunchRequests[0]?.background, true);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+  assert.equal(treeTYEngine.getTerminalSessionState("shell").status, "idle");
+
+  assert.equal(await treeTYEngine.openTerminal("shell"), true);
+  assert.equal(terminalHost.terminalLaunchRequests.length, 1);
+  assert.deepEqual(terminalHost.revealedSessionIds, ["session-1"]);
+});
+
+test.test("open, restart, and automatic startup preserve default host presentation", async () => {
+  const terminalHost = new FakeTerminalHost();
+  const treeTYEngine = new TreeTYEngine(resolvedTreeConfig, terminalHost);
+
+  await treeTYEngine.start();
+
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+  assert.equal(await treeTYEngine.openTerminal("shell"), true);
+  assert.equal(await treeTYEngine.restartTerminal("shell"), true);
+  assert.deepEqual(
+    terminalHost.terminalLaunchRequests.map((terminalLaunchRequest) => terminalLaunchRequest.nodeId),
+    ["worker", "shell", "shell"],
+  );
+
+  for (const terminalLaunchRequest of terminalHost.terminalLaunchRequests) {
+    assert.equal(Object.hasOwn(terminalLaunchRequest, "background"), false);
+  }
+
+  assert.deepEqual(terminalHost.revealedSessionIds, ["session-2", "session-3"]);
+});
+
+test.test("quiet ensure reuses a restored session without changing its activity", async () => {
+  const terminalHost = new FakeTerminalHost();
+
+  terminalHost.hostedTerminalSessions = [
+    { id: "restored-shell", nodeId: "shell" },
+  ];
+
+  const treeTYEngine = new TreeTYEngine({
+    ...resolvedTreeConfig,
+    tree: resolvedTreeConfig.tree.filter((treeNode) => treeNode.id === "shell"),
+  }, terminalHost);
+
+  await treeTYEngine.start();
+
+  terminalHost.emitHostEvent({
+    type: "started",
+    sessionId: "restored-shell",
+    nodeId: "shell",
+  });
+
+  const terminalSessionState = treeTYEngine.getTerminalSessionState("shell");
+
+  assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "restored-shell");
+  assert.deepEqual(treeTYEngine.getTerminalSessionState("shell"), terminalSessionState);
+  assert.deepEqual(terminalHost.terminalLaunchRequests, []);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+});
+
+test.test("quiet ensure and ordinary open share an in-flight launch without adding a reveal", async () => {
+  for (const commandNames of [
+    ["ensureTerminalSession", "ensureTerminalSession"],
+    ["ensureTerminalSession", "openTerminal"],
+    ["openTerminal", "ensureTerminalSession"],
+  ] as const) {
+    let finishCreation: (() => void) | undefined;
+    const creationReady = new Promise<void>((resolve) => {
+      finishCreation = resolve;
+    });
+    let creationCount = 0;
+
+    class DeferredTerminalHost extends FakeTerminalHost {
+      public override async createSession(
+        terminalLaunchRequest: TerminalLaunchRequest,
+      ): Promise<HostedTerminalSession> {
+        creationCount += 1;
+
+        await creationReady;
+
+        return await super.createSession(terminalLaunchRequest);
+      }
+    }
+
+    const terminalHost = new DeferredTerminalHost();
+    const treeTYEngine = new TreeTYEngine({
+      ...resolvedTreeConfig,
+      tree: resolvedTreeConfig.tree.filter((treeNode) => treeNode.id === "shell"),
+    }, terminalHost);
+
+    await treeTYEngine.start();
+
+    const terminalCommands = commandNames.map((commandName) =>
+      treeTYEngine[commandName]("shell"),
+    );
+
+    await Promise.resolve();
+
+    assert.equal(creationCount, 1);
+    assert.equal(treeTYEngine.getTerminalSessionState("shell").status, "starting");
+    assert.deepEqual(terminalHost.revealedSessionIds, []);
+
+    finishCreation?.();
+
+    assert.deepEqual(
+      await Promise.all(terminalCommands),
+      commandNames.map((commandName) =>
+        commandName === "ensureTerminalSession" ? "session-1" : true,
+      ),
+    );
+    assert.equal(terminalHost.terminalLaunchRequests.length, 1);
+    assert.equal(
+      terminalHost.terminalLaunchRequests[0]?.background,
+      commandNames[0] === "ensureTerminalSession" ? true : undefined,
+    );
+    assert.deepEqual(
+      terminalHost.revealedSessionIds,
+      commandNames.filter((commandName) => commandName === "openTerminal").map(() => "session-1"),
+    );
+  }
+});
+
+test.test("quiet ensure propagates uncertain ownership without a fallback launch", async () => {
+  let creationCount = 0;
+
+  class UncertainTerminalHost extends FakeTerminalHost {
+    public override async createSession(
+      terminalLaunchRequest: TerminalLaunchRequest,
+    ): Promise<HostedTerminalSession> {
+      creationCount += 1;
+
+      if (creationCount === 1) throw new Error("session ownership is uncertain");
+
+      return await super.createSession(terminalLaunchRequest);
+    }
+  }
+
+  const terminalHost = new UncertainTerminalHost();
+  const treeTYEngine = new TreeTYEngine({
+    ...resolvedTreeConfig,
+    tree: resolvedTreeConfig.tree.filter((treeNode) => treeNode.id === "shell"),
+  }, terminalHost);
+
+  await treeTYEngine.start();
+
+  await assert.rejects(Promise.all([
+    treeTYEngine.ensureTerminalSession("shell"),
+    treeTYEngine.ensureTerminalSession("shell"),
+  ]), /session ownership is uncertain/);
+
+  assert.equal(creationCount, 1);
+  assert.deepEqual(terminalHost.terminalLaunchRequests, []);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+  assert.equal(treeTYEngine.getTerminalSessionState("shell").status, "failed");
+  assert.equal(await treeTYEngine.ensureTerminalSession("shell"), "session-1");
+  assert.equal(creationCount, 2);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+});
+
+test.test("quiet ensure rejects unknown terminal nodes without launching", async () => {
+  const terminalHost = new FakeTerminalHost();
+  const treeTYEngine = new TreeTYEngine({ ...resolvedTreeConfig, tree: [] }, terminalHost);
+
+  await treeTYEngine.start();
+
+  await assert.rejects(treeTYEngine.ensureTerminalSession("unknown"), /does not exist/);
+  assert.deepEqual(terminalHost.terminalLaunchRequests, []);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+});
+
 test.test("adopts sessions discovered after startup and reveals them without launching", async () => {
   const terminalHost = new FakeTerminalHost();
   const treeTYEngine = new TreeTYEngine({
@@ -359,6 +539,7 @@ test.test("reconciles node changes without replacing live sessions", async () =>
   );
   assert.equal(terminalHost.closedSessionIds.length, 0);
   assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.nodeId, "worker");
+  assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.background, undefined);
 
   const workerSessionId =
     treeTYEngine.getTerminalSessionState("worker").hostSessionId;
@@ -449,7 +630,7 @@ test.test("failed concurrent creation releases the pending launch for retry", as
   assert.equal(treeTYEngine.getTerminalSessionState("shell").hostSessionId, "session-1");
 });
 
-test.test("stop, removal, and disposal report cancelled open and restart commands and close late sessions", async () => {
+test.test("stop, removal, and disposal cancel terminal commands and close late sessions", async () => {
   for (const [commandName, cancellationAction] of [
     ["openTerminal", "stop"],
     ["openTerminal", "remove"],
@@ -457,6 +638,9 @@ test.test("stop, removal, and disposal report cancelled open and restart command
     ["restartTerminal", "stop"],
     ["restartTerminal", "remove"],
     ["restartTerminal", "dispose"],
+    ["ensureTerminalSession", "stop"],
+    ["ensureTerminalSession", "remove"],
+    ["ensureTerminalSession", "dispose"],
   ] as const) {
     let finishCreation: (() => void) | undefined;
     const creationReady = new Promise<void>((resolve) => {
@@ -496,7 +680,10 @@ test.test("stop, removal, and disposal report cancelled open and restart command
 
     assert.equal(launchSignal?.aborted, true);
     finishCreation?.();
-    assert.equal(await terminalCommand, false);
+    assert.equal(
+      await terminalCommand,
+      commandName === "ensureTerminalSession" ? undefined : false,
+    );
 
     assert.deepEqual(terminalHost.closedSessionIds, ["session-1"]);
     assert.deepEqual(terminalHost.revealedSessionIds, []);
@@ -533,11 +720,13 @@ test.test("cancelling a pending open never closes a pre-existing session recover
   await treeTYEngine.start();
 
   const terminalOpen = treeTYEngine.openTerminal("shell");
+  const terminalSessionId = treeTYEngine.ensureTerminalSession("shell");
 
   await Promise.resolve();
   treeTYEngine.stopTerminal("shell");
   finishRecovery?.();
   assert.equal(await terminalOpen, false);
+  assert.equal(await terminalSessionId, undefined);
 
   assert.deepEqual(terminalHost.closedSessionIds, []);
   assert.deepEqual(terminalHost.revealedSessionIds, []);
@@ -572,11 +761,13 @@ test.test("restart replaces a pending generation without reattaching its late se
   await treeTYEngine.start();
 
   const terminalOpen = treeTYEngine.openTerminal("shell");
+  const terminalSessionId = treeTYEngine.ensureTerminalSession("shell");
 
   await Promise.resolve();
   assert.equal(await treeTYEngine.restartTerminal("shell"), true);
   finishFirstCreation?.();
   assert.equal(await terminalOpen, false);
+  assert.equal(await terminalSessionId, undefined);
 
   assert.equal(creationCount, 2);
   assert.deepEqual(terminalHost.revealedSessionIds, ["session-1"]);
@@ -625,6 +816,7 @@ test.test("disposed engines report cancellation without revealing or replacing a
 
     assert.equal(await treeTYEngine.openTerminal("shell"), false);
     assert.equal(await treeTYEngine.restartTerminal("shell"), false);
+    assert.equal(await treeTYEngine.ensureTerminalSession("shell"), undefined);
     assert.equal(terminalHost.terminalLaunchRequests.length, hasExistingSession ? 1 : 0);
     assert.deepEqual(terminalHost.revealedSessionIds, hasExistingSession ? ["session-1"] : []);
     assert.deepEqual(terminalHost.closedSessionIds, []);

@@ -1103,6 +1103,10 @@ function buildTerminalOptions(
     isTransient: false,
   };
 
+  // Native creation can activate an editor even without show(), so quiet launches
+  // use VS Code's background mode until an explicit reveal.
+  if (terminalLaunchRequest.background) terminalOptions.hideFromUser = true;
+
   if (terminalLaunchRequest.command) {
     terminalOptions.shellPath = terminalLaunchRequest.command.executable;
     terminalOptions.shellArgs = terminalLaunchRequest.command.args;

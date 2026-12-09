@@ -135,7 +135,7 @@ The configuration must already be loaded in the current window. Empty, missing, 
 
 Stop uses `treety.confirmBeforeStopping` by default. A target with `confirm: false` explicitly suppresses that prompt, while `confirm: true` requires it regardless of the setting. Naming a node alone doesn't suppress confirmation. Recovery conflicts can still require the separate **Forget previous session and start** decision. Other node commands, such as rename, configure, and delete, retain their interactive prompts.
 
-For scripted launches, create a leaf with `restartPolicy: "manual"`, then call `treety.openTerminal` in the intended window. This avoids temporarily changing `onOpen` and racing other windows' file watchers. General global-tree `onOpen` ownership remains unchanged.
+For scripted launches that should reveal the terminal, create a leaf with `restartPolicy: "manual"`, then call `treety.openTerminal` in the intended window. Use the quiet API below when the terminal should start without changing the user's selection or focus. This avoids temporarily changing `onOpen` and racing other windows' file watchers. General global-tree `onOpen` ownership remains unchanged.
 
 ## Look up live terminal identity
 
@@ -161,3 +161,42 @@ if (terminalIdentity) {
 `getTerminal({ configFile, nodeId, sessionId? })` returns the matching live `vscode.Terminal` in this window or `undefined`. `configFile` must be an absolute configuration file path. Include `sessionId` to require the same session and reject a replacement after restart. Omitting it asks for the current session of that leaf. Neither method opens a stopped terminal. Invalid target shapes reject. Both methods return promises so recovery discovery can finish before answering.
 
 The TypeScript contract is in `src/public-api.ts`. Treat `sessionId` as an exact session identifier, not a PID. Callers should revalidate identity before consequential actions after awaiting unrelated work.
+
+
+## Start quietly and get an exact session link
+
+A build dashboard can start or reuse a manual leaf in its own VS Code window, then obtain a link to that exact run. These methods are additive API v1 capabilities, so check their presence as well as `apiVersion` on the installed extension:
+
+```ts
+const extension = vscode.extensions.getExtension("TreeTY.treety");
+const treeTYApi = await extension?.activate();
+
+if (treeTYApi?.apiVersion !== 1 ||
+  typeof treeTYApi.ensureTerminalSession !== "function" ||
+  typeof treeTYApi.getTerminalLink !== "function") {
+  throw new Error("This TreeTY installation doesn't support quiet startup and session links.");
+}
+
+const terminalIdentity = await treeTYApi.ensureTerminalSession({
+  configFile: "/projects/service/.treety/tree.json",
+  nodeId: "build",
+});
+
+if (!terminalIdentity) throw new Error("The requested session couldn't be verified after startup.");
+
+const terminalLink = await treeTYApi.getTerminalLink(terminalIdentity);
+
+// Render an Open build terminal action only when terminalLink is defined.
+```
+
+`ensureTerminalSession({ configFile, nodeId })` requires an absolute configuration path already loaded in the calling window. It creates a session or reuses that leaf's live session and returns `{ configFile, nodeId, sessionId }` only after verifying the exact result. It doesn't take a window selector or a `sessionId`. It returns `undefined` on cancellation, disposal, or loss of the returned session before verification. Invalid, missing, group, and ambiguous targets reject. Ownership conflicts and launch failures reject without starting a duplicate or offering **Forget previous session and start**.
+
+Quiet startup calls the core session operation directly. It doesn't wrap interactive `openTerminal`, which also clears attention, reveals the terminal, synchronizes Explorer directories, and can prompt about recovery. Quiet startup does none of those things: it doesn't select a tree row, switch terminal tabs, request keyboard focus, change workspace folders, or write to the clipboard. The leaf remains discoverable in its existing tree position, with normal session and activity updates. Ordinary Open and interactive terminal creation keep their existing behavior. Extension activation still applies configured `onOpen` policies, and a separate concurrent interactive Open can reveal the same session.
+
+Fresh quiet sessions use VS Code's native `hideFromUser` mode. This prevents creation itself from opening or activating a terminal editor when `terminal.integrated.defaultLocation` is `editor`, and also avoids first-panel activation. The session remains discoverable through TreeTY and the API. An explicit Open or session link reveals it using VS Code's configured placement. Reusing a session doesn't hide or relocate it. Ordinary Open, restart, and automatic `onOpen` creation don't use background mode.
+
+VS Code doesn't restore a still-hidden native terminal when the workspace reopens. Once explicitly revealed, its ordinary persistence settings apply. TreeTY retains its existing conservative recovery checks: absence of a restored handle isn't permission to forget the previous session or start a duplicate.
+
+`getTerminalLink({ configFile, nodeId, sessionId })` requires all three identity fields and returns the opaque host-routed URI or `undefined`. It verifies the exact live session before and after asynchronous URI routing. A stopped, replaced, removed, ambiguous, or otherwise unverifiable run yields no link. It never substitutes the leaf's current run. Invalid arguments and unsupported host/link-resolution errors reject. Link support remains limited to local desktop VS Code. It doesn't start or reveal a terminal, clear attention, show a notification, or change the clipboard.
+
+Treat the returned URI as opaque and ephemeral. A session can end after the method returns, and opening the URI validates the exact session again. Don't persist it as a permanent leaf link or reconstruct its routing fields. Recheck with `getTerminal(terminalIdentity)` after unrelated asynchronous work before acting on the run.
