@@ -556,6 +556,151 @@ test.test("reconciles node changes without replacing live sessions", async () =>
   );
 });
 
+for (const terminalStatus of ["stopped", "failed", "running"] as const) {
+  test.test(`removing a sibling preserves an unchanged ${terminalStatus} onOpen terminal`, async () => {
+    const terminalHost = new FakeTerminalHost();
+    const treeTYEngine = new TreeTYEngine(resolvedTreeConfig, terminalHost);
+
+    await treeTYEngine.start();
+    await treeTYEngine.openTerminal("shell");
+
+    const workerSessionId =
+      treeTYEngine.getTerminalSessionState("worker").hostSessionId;
+    const shellSessionId =
+      treeTYEngine.getTerminalSessionState("shell").hostSessionId;
+
+    assert.ok(workerSessionId);
+    assert.ok(shellSessionId);
+
+    if (terminalStatus !== "running") {
+      terminalHost.emitHostEvent({
+        type: "closed",
+        nodeId: "worker",
+        sessionId: workerSessionId,
+        exitCode: terminalStatus === "failed" ? 1 : 0,
+      });
+    }
+
+    const terminalSessionState = treeTYEngine.getTerminalSessionState("worker");
+    const terminalLaunchRequests = [...terminalHost.terminalLaunchRequests];
+    const reconciledTreeConfig: ResolvedTreeConfig = {
+      ...resolvedTreeConfig,
+      tree: resolvedTreeConfig.tree.filter((treeNode) => treeNode.id === "worker"),
+    };
+
+    assert.equal(terminalSessionState.status, terminalStatus);
+
+    await treeTYEngine.reconcile(reconciledTreeConfig);
+    await treeTYEngine.reconcile(reconciledTreeConfig);
+
+    assert.deepEqual(terminalHost.terminalLaunchRequests, terminalLaunchRequests);
+    assert.deepEqual(terminalHost.closedSessionIds, [shellSessionId]);
+    assert.deepEqual(terminalHost.revealedSessionIds, [shellSessionId]);
+    assert.deepEqual(
+      treeTYEngine.getTerminalSessionState("worker"),
+      terminalSessionState,
+    );
+    assert.throws(
+      () => treeTYEngine.getTerminalSessionState("shell"),
+      /does not exist/,
+    );
+  });
+}
+
+test.test("definition edits preserve a stopped onOpen terminal until explicitly opened", async () => {
+  const terminalHost = new FakeTerminalHost();
+  const treeTYEngine = new TreeTYEngine(resolvedTreeConfig, terminalHost);
+
+  await treeTYEngine.start();
+
+  const workerSessionId =
+    treeTYEngine.getTerminalSessionState("worker").hostSessionId;
+
+  assert.ok(workerSessionId);
+
+  terminalHost.emitHostEvent({
+    type: "closed",
+    nodeId: "worker",
+    sessionId: workerSessionId,
+    exitCode: 0,
+  });
+
+  const terminalSessionState = treeTYEngine.getTerminalSessionState("worker");
+  const terminalLaunchRequests = [...terminalHost.terminalLaunchRequests];
+  const reconciledTreeConfig: ResolvedTreeConfig = {
+    ...resolvedTreeConfig,
+    tree: resolvedTreeConfig.tree.map((treeNode) => {
+      if (treeNode.id !== "worker") return treeNode;
+
+      return {
+        ...treeNode,
+        name: "Renamed worker",
+        cwd: "/workspace/updated",
+        env: { MODE: "preview" },
+        metadata: { owner: "preview" },
+        command: { executable: "node", args: ["preview.js"] },
+      };
+    }),
+  };
+
+  await treeTYEngine.reconcile(reconciledTreeConfig);
+  await treeTYEngine.reconcile(reconciledTreeConfig);
+
+  assert.deepEqual(terminalHost.terminalLaunchRequests, terminalLaunchRequests);
+  assert.deepEqual(terminalHost.closedSessionIds, []);
+  assert.deepEqual(terminalHost.revealedSessionIds, []);
+  assert.deepEqual(
+    treeTYEngine.getTerminalSessionState("worker"),
+    terminalSessionState,
+  );
+
+  assert.equal(await treeTYEngine.openTerminal("worker"), true);
+  assert.equal(terminalHost.terminalLaunchRequests.length, 2);
+  assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.name, "Renamed worker");
+  assert.equal(terminalHost.terminalLaunchRequests.at(-1)?.cwd, "/workspace/updated");
+  assert.deepEqual(terminalHost.terminalLaunchRequests.at(-1)?.env, { MODE: "preview" });
+  assert.deepEqual(terminalHost.terminalLaunchRequests.at(-1)?.metadata, { owner: "preview" });
+  assert.deepEqual(terminalHost.terminalLaunchRequests.at(-1)?.command, {
+    executable: "node",
+    args: ["preview.js"],
+  });
+});
+
+for (const hasSession of [false, true]) {
+  test.test(`changing a manual policy to onOpen ${hasSession ? "preserves its session" : "starts the terminal once"}`, async () => {
+    const terminalHost = new FakeTerminalHost();
+    const treeTYEngine = new TreeTYEngine(resolvedTreeConfig, terminalHost);
+
+    await treeTYEngine.start();
+
+    if (hasSession) await treeTYEngine.openTerminal("shell");
+
+    const shellSessionId =
+      treeTYEngine.getTerminalSessionState("shell").hostSessionId;
+    const reconciledTreeConfig: ResolvedTreeConfig = {
+      ...resolvedTreeConfig,
+      tree: resolvedTreeConfig.tree.map((treeNode) => ({
+        ...treeNode,
+        restartPolicy: "onOpen",
+      })),
+    };
+
+    await treeTYEngine.reconcile(reconciledTreeConfig);
+    await treeTYEngine.reconcile(reconciledTreeConfig);
+
+    assert.deepEqual(
+      terminalHost.terminalLaunchRequests.map((terminalLaunchRequest) => terminalLaunchRequest.nodeId),
+      ["worker", "shell"],
+    );
+    assert.deepEqual(terminalHost.closedSessionIds, []);
+    assert.equal(treeTYEngine.getTerminalSessionState("shell").status, "idle");
+
+    if (hasSession) {
+      assert.equal(treeTYEngine.getTerminalSessionState("shell").hostSessionId, shellSessionId);
+    }
+  });
+}
+
 test.test("concurrent opens share one pending native terminal launch", async () => {
   let finishCreation: (() => void) | undefined;
   const creationReady = new Promise<void>((resolve) => {

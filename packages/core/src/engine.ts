@@ -114,9 +114,10 @@ export class TreeTYEngine implements Disposable {
   public async reconcile(
     resolvedTreeConfig: ResolvedTreeConfig,
   ): Promise<void> {
+    const previousTerminalNodeById = this.terminalNodeById;
     const nextTerminalNodeById = getTerminalNodeById(resolvedTreeConfig.tree);
 
-    for (const previousTerminalNodeId of this.terminalNodeById.keys()) {
+    for (const previousTerminalNodeId of previousTerminalNodeById.keys()) {
       if (nextTerminalNodeById.has(previousTerminalNodeId)) continue;
 
       this.cancelTerminalSessionCreation(previousTerminalNodeId);
@@ -138,6 +139,11 @@ export class TreeTYEngine implements Disposable {
 
     for (const terminalNode of nextTerminalNodeById.values()) {
       if (terminalNode.restartPolicy !== "onOpen") continue;
+
+      // Config edits must not reopen existing onOpen terminals that have stopped.
+      if (previousTerminalNodeById.get(terminalNode.id)?.restartPolicy === "onOpen") {
+        continue;
+      }
 
       const terminalSessionState =
         this.terminalSessionStore.getTerminalSessionState(terminalNode.id);

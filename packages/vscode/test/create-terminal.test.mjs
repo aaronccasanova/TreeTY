@@ -147,13 +147,106 @@ nodeTest.test("group creation and background configuration changes never reveal 
   assert.deepEqual(fixture.calls, ["refresh", "refresh"]);
 });
 
-async function createFixture(testContext) {
+nodeTest.test("a mixed watcher update starts only the new terminal when a stopped sibling inherits onOpen", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [
+      {
+        kind: "group",
+        id: "group",
+        name: "Previews",
+        restartPolicy: "onOpen",
+        children: [{ kind: "terminal", id: "preview", name: "Preview" }],
+      },
+      { kind: "terminal", id: "old-shell", name: "Old shell", restartPolicy: "manual" },
+    ],
+  });
+  const terminalLaunchRequests = [];
+  const closedSessionIds = [];
+  let terminalHostEventListener;
+
+  fixture.terminalHost.getSessions = async () => [];
+  fixture.terminalHost.subscribe = (listener) => {
+    terminalHostEventListener = listener;
+
+    return { dispose() {} };
+  };
+  fixture.terminalHost.createSession = async (terminalLaunchRequest) => {
+    terminalLaunchRequests.push(terminalLaunchRequest);
+
+    return {
+      id: `session-${terminalLaunchRequests.length}`,
+      nodeId: terminalLaunchRequest.nodeId,
+    };
+  };
+  fixture.terminalHost.closeSession = (sessionId) => { closedSessionIds.push(sessionId); };
+
+  await fixture.workspaceModel.treeTYEngine.start();
+
+  assert.deepEqual(terminalLaunchRequests.map((terminalLaunchRequest) => terminalLaunchRequest.nodeId), ["preview"]);
+  terminalHostEventListener({ type: "closed", nodeId: "preview", sessionId: "session-1" });
+
+  const terminalSessionState = fixture.workspaceModel.treeTYEngine.getTerminalSessionState("preview");
+
+  assert.equal(terminalSessionState.status, "stopped");
+  assert.equal(fixture.workspaceModel.treeConfig.tree[0].children[0].restartPolicy, undefined);
+  assert.equal(fixture.workspaceModel.resolvedTreeConfig.tree[0].children[0].restartPolicy, "onOpen");
+
+  let configFileChangeListener;
+  const watcherSubscriptions = fixture.controller.getConfigFileWatcherSubscriptions({
+    onDidCreate: () => ({ dispose() {} }),
+    onDidChange: (listener) => {
+      configFileChangeListener = listener;
+
+      return { dispose() {} };
+    },
+    onDidDelete: () => ({ dispose() {} }),
+  });
+
+  testContext.after(() => {
+    for (const watcherSubscription of watcherSubscriptions) watcherSubscription.dispose();
+  });
+
+  await core.mutateTreeConfigFile(fixture.configFilePath, (treeConfig) =>
+    core.addTreeTerminal(core.removeTreeNode(treeConfig, "old-shell"), {
+      id: "new-preview",
+      name: "New preview",
+      parentId: "group",
+    }),
+  );
+
+  configFileChangeListener(fixture.workspaceModel.configFileUri);
+  await fixture.controller.workspaceReloadPromise;
+  configFileChangeListener(fixture.workspaceModel.configFileUri);
+  await fixture.controller.workspaceReloadPromise;
+
+  assert.deepEqual(
+    terminalLaunchRequests.map((terminalLaunchRequest) => terminalLaunchRequest.nodeId),
+    ["preview", "new-preview"],
+  );
+  assert.deepEqual(closedSessionIds, []);
+  assert.equal(fixture.calls.includes("focus"), false);
+  assert.deepEqual(
+    fixture.workspaceModel.treeTYEngine.getTerminalSessionState("preview"),
+    terminalSessionState,
+  );
+  assert.equal(fixture.workspaceModel.treeTYEngine.getTerminalSessionState("new-preview").hostSessionId, "session-2");
+  assert.equal(fixture.workspaceModel.treeConfig.tree[0].children[1].restartPolicy, undefined);
+  assert.equal(fixture.workspaceModel.resolvedTreeConfig.tree[0].children[1].restartPolicy, "onOpen");
+  assert.throws(
+    () => fixture.workspaceModel.treeTYEngine.getTerminalSessionState("old-shell"),
+    /does not exist/,
+  );
+  assert.equal(core.getTreeNode(fixture.workspaceModel.treeConfig, "old-shell"), undefined);
+});
+
+async function createFixture(testContext, initialTreeConfig) {
   const workspaceDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-create-terminal-"));
 
   testContext.after(() => fs.rm(workspaceDirPath, { recursive: true, force: true }));
 
   const configFilePath = path.join(workspaceDirPath, "tree.json");
-  const treeConfig = core.addTreeGroup(core.createEmptyTreeConfig(), {
+  const treeConfig = initialTreeConfig ?? core.addTreeGroup(core.createEmptyTreeConfig(), {
     id: "group",
     name: "Project",
     env: { EXAMPLE: "inherited" },
