@@ -240,6 +240,107 @@ nodeTest.test("a mixed watcher update starts only the new terminal when a stoppe
   assert.equal(core.getTreeNode(fixture.workspaceModel.treeConfig, "old-shell"), undefined);
 });
 
+nodeTest.test("the actions gear marks and clears a whole group without opening terminals", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [{
+      kind: "group", id: "group", name: "Services",
+      children: [
+        { kind: "terminal", id: "logs", name: "Logs" },
+        { kind: "group", id: "nested", name: "Nested", children: [
+          { kind: "terminal", id: "shell", name: "Shell" },
+        ] },
+        { kind: "group", id: "empty", name: "Empty", children: [] },
+      ],
+    }],
+  });
+  const mark = "$(bell) Mark attention";
+  const clear = "$(bell-slash) Clear attention";
+
+  async function chooseAction(nodeId, expectedLabels, selection) {
+    fixture.vscode.window.showQuickPick = async (items) => {
+      const attentionItems = items.filter((item) => item.label.includes("attention"));
+
+      assert.deepEqual(attentionItems.map((item) => item.label), expectedLabels);
+
+      return attentionItems.find((item) => item.label === selection);
+    };
+
+    const nodeTreeEntry = await fixture.controller.resolveCommandNodeEntry(nodeId);
+
+    await fixture.controller.showNodeActions(nodeTreeEntry);
+  }
+
+  await chooseAction("empty", []);
+  await chooseAction("group", [mark], mark);
+  assert.deepEqual(fixture.calls, ["refresh"]);
+  assert.deepEqual(fixture.workspaceModel.treeState.nodes, {
+    logs: { needsAttention: true }, shell: { needsAttention: true },
+  });
+
+  await chooseAction("group", [clear]);
+  await chooseAction("logs", [clear], clear);
+  await chooseAction("group", [mark, clear], mark);
+  await chooseAction("group", [clear], clear);
+  await chooseAction("logs", [mark]);
+  assert.deepEqual(fixture.workspaceModel.treeState.nodes, {});
+  assert.deepEqual(fixture.calls, ["refresh", "refresh", "refresh", "refresh"]);
+});
+
+nodeTest.test("a terminal action picked after a refresh cannot mark a replacement group", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [{ kind: "terminal", id: "logs", name: "Logs" }],
+  });
+  const nodeTreeEntry = await fixture.controller.resolveCommandNodeEntry("logs");
+
+  fixture.vscode.window.showQuickPick = async (items) => {
+    await core.writeTreeConfigFile(fixture.configFilePath, {
+      version: 1,
+      tree: [{
+        kind: "group", id: "logs", name: "Logs",
+        children: [{ kind: "terminal", id: "shell", name: "Shell" }],
+      }],
+    });
+    await fixture.controller.reconcileWorkspace(fixture.workspaceModel.configFileUri, "config");
+    nodeTreeEntry.treeNode = fixture.workspaceModel.resolvedTreeConfig.tree[0];
+
+    return items.find((item) => item.label === "$(bell) Mark attention");
+  };
+
+  await assert.rejects(fixture.controller.showNodeActions(nodeTreeEntry), /no longer a terminal/);
+  assert.deepEqual((await core.loadTreeStateFile(fixture.configFilePath)).nodes, {});
+});
+
+nodeTest.test("attention commands guard the node kind before and during a write", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [{
+      kind: "group", id: "group", name: "Services",
+      children: [{ kind: "terminal", id: "logs", name: "Logs" }],
+    }],
+  });
+  const terminalTreeEntry = await fixture.controller.resolveCommandNodeEntry("logs");
+
+  await fixture.controller.setTerminalAttention(fixture.groupTreeEntry, true);
+  await fixture.controller.setGroupAttention(terminalTreeEntry, true);
+  assert.deepEqual(fixture.calls, []);
+
+  await fixture.controller.setGroupAttention(fixture.groupTreeEntry, true);
+  assert.deepEqual(fixture.workspaceModel.treeState.nodes, { logs: { needsAttention: true } });
+
+  await fixture.controller.setGroupAttention(fixture.groupTreeEntry, false);
+  assert.deepEqual(fixture.workspaceModel.treeState.nodes, {});
+  assert.deepEqual(fixture.calls, ["refresh", "refresh"]);
+
+  await core.writeTreeConfigFile(fixture.configFilePath, {
+    version: 1,
+    tree: [{ kind: "terminal", id: "group", name: "Replacement" }],
+  });
+  await assert.rejects(fixture.controller.setGroupAttention(fixture.groupTreeEntry, true), /no longer a group/);
+  assert.deepEqual((await core.loadTreeStateFile(fixture.configFilePath)).nodes, {});
+});
+
 async function createFixture(testContext, initialTreeConfig) {
   const workspaceDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-create-terminal-"));
 
@@ -277,6 +378,7 @@ async function createFixture(testContext, initialTreeConfig) {
     id: "workspace",
     name: "Workspace",
     configFileUri: createFileUri(configFilePath),
+    stateFileUri: createFileUri(core.getTreeStateFilePath(configFilePath)),
     workspaceDirUri: createFileUri(workspaceDirPath),
     treeConfig,
     treeState: { version: 1, nodes: {} },

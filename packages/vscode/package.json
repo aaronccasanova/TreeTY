@@ -156,12 +156,24 @@
       },
       {
         "command": "treety.markTerminalAttention",
-        "title": "Mark needs attention",
+        "title": "Mark attention",
         "category": "TreeTY",
         "icon": "$(bell)"
       },
       {
         "command": "treety.clearTerminalAttention",
+        "title": "Clear attention",
+        "category": "TreeTY",
+        "icon": "$(bell-slash)"
+      },
+      {
+        "command": "treety.markGroupAttention",
+        "title": "Mark attention",
+        "category": "TreeTY",
+        "icon": "$(bell)"
+      },
+      {
+        "command": "treety.clearGroupAttention",
         "title": "Clear attention",
         "category": "TreeTY",
         "icon": "$(bell-slash)"
@@ -320,47 +332,47 @@
         },
         {
           "command": "treety.createTerminal",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyWorkspace\\.configured/)",
+          "when": "view == treety.terminals && (viewItem =~ /^treetyGroup\\./ || viewItem =~ /^treetyWorkspace\\.configured/)",
           "group": "inline@1"
         },
         {
           "command": "treety.createGroup",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyWorkspace\\.configured/)",
+          "when": "view == treety.terminals && (viewItem =~ /^treetyGroup\\./ || viewItem =~ /^treetyWorkspace\\.configured/)",
           "group": "inline@2"
         },
         {
           "command": "treety.deleteNode",
-          "when": "view == treety.terminals && viewItem == treetyGroup",
+          "when": "view == treety.terminals && viewItem =~ /^treetyGroup\\./",
           "group": "inline@3"
         },
         {
           "command": "treety.showNodeActions",
-          "when": "view == treety.terminals && viewItem == treetyGroup",
+          "when": "view == treety.terminals && viewItem =~ /^treetyGroup\\./",
           "group": "inline@4"
         },
         {
           "command": "treety.createGroup",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyWorkspace\\.configured/)",
+          "when": "view == treety.terminals && (viewItem =~ /^treetyGroup\\./ || viewItem =~ /^treetyWorkspace\\.configured/)",
           "group": "navigation@2"
         },
         {
           "command": "treety.createTerminal",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyWorkspace\\.configured/)",
+          "when": "view == treety.terminals && (viewItem =~ /^treetyGroup\\./ || viewItem =~ /^treetyWorkspace\\.configured/)",
           "group": "navigation@1"
         },
         {
           "command": "treety.renameNode",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyTerminal/)",
+          "when": "view == treety.terminals && viewItem =~ /^treety(Group|Terminal)\\./",
           "group": "modification@1"
         },
         {
           "command": "treety.configureNode",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyTerminal/)",
+          "when": "view == treety.terminals && viewItem =~ /^treety(Group|Terminal)\\./",
           "group": "modification@2"
         },
         {
           "command": "treety.moveNode",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyTerminal/)",
+          "when": "view == treety.terminals && viewItem =~ /^treety(Group|Terminal)\\./",
           "group": "modification@3"
         },
         {
@@ -374,14 +386,24 @@
           "group": "session@1"
         },
         {
+          "command": "treety.markGroupAttention",
+          "when": "view == treety.terminals && viewItem =~ /^treetyGroup\\.(clearAttention|mixedAttention)$/",
+          "group": "session@1"
+        },
+        {
+          "command": "treety.clearGroupAttention",
+          "when": "view == treety.terminals && viewItem =~ /^treetyGroup\\.(needsAttention|mixedAttention)$/",
+          "group": "session@2"
+        },
+        {
           "command": "treety.restartTerminal",
           "when": "view == treety.terminals && viewItem =~ /^treetyTerminal/",
           "group": "session@2"
         },
         {
           "command": "treety.restartGroupTerminals",
-          "when": "view == treety.terminals && viewItem == treetyGroup",
-          "group": "session@2"
+          "when": "view == treety.terminals && viewItem =~ /^treetyGroup\\./",
+          "group": "session@3"
         },
         {
           "command": "treety.stopTerminal",
@@ -390,12 +412,12 @@
         },
         {
           "command": "treety.deleteNode",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyTerminal/)",
+          "when": "view == treety.terminals && viewItem =~ /^treety(Group|Terminal)\\./",
           "group": "modification@4"
         },
         {
           "command": "treety.addDirectoryToWorkspace",
-          "when": "view == treety.terminals && (viewItem == treetyGroup || viewItem =~ /^treetyTerminal/)",
+          "when": "view == treety.terminals && viewItem =~ /^treety(Group|Terminal)\\./",
           "group": "workspace@1"
         },
         {
@@ -427,6 +449,14 @@
         },
         {
           "command": "treety.clearTerminalAttention",
+          "when": "false"
+        },
+        {
+          "command": "treety.markGroupAttention",
+          "when": "false"
+        },
+        {
+          "command": "treety.clearGroupAttention",
           "when": "false"
         },
         {

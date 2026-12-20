@@ -38,6 +38,10 @@ Reporters use `setTreeNodeActivity(configFilePath, nodeId, options)` with an `ac
 
 Activity writes acquire the config lock before the state lock so metadata guards and attention updates are ordered with config mutations. `getTreeNodeActivity(node, nodeState, sessionId)` validates the guard again when reading. Omitting `sessionId` only selects activity when exactly one session is registered. Hosts use native lifecycle evidence and may check the recorded reporter PID when needed. A PID is supplemental evidence, not a durable session identity.
 
-`setTreeNodeAttention(configFilePath, nodeId, needsAttention, expectedSessionId?)` can guard native shell completion against a retired session. Explicit user attention changes can omit the guard. Terminal configuration also accepts `activityAnimation?: boolean` as a per-terminal visual preference.
+`setTreeNodeAttention(configFilePath, target, needsAttention, expectedSessionId?)` accepts a terminal or group ID. A group updates all current descendant terminals in one state transaction and preserves their session and activity records. Group indicators derive from those terminals. Pass `{ id, kind }` to reject a target whose kind changed, or supply `expectedSessionId` for terminal-only shell completion. A retired session cannot update attention.
+
+`setTreeNodeAttentionWithResult` takes the same arguments and returns `treeState` plus `groupTerminalNodeIds` for group targets. That list comes from the same operation, including an empty list for a group with no terminals.
+
+Terminal configuration also accepts `activityAnimation?: boolean` as a per-terminal visual preference.
 
 Upgrade the core, CLI, host adapter, and any activity-reporting integrations together when adopting runtime activity. Older state readers only understand attention and can discard runtime fields during a write. The bundled VS Code CLI stays aligned with its extension.

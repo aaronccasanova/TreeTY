@@ -32,6 +32,7 @@ import type {
 } from "@treety/core";
 import * as vscode from "vscode";
 
+import { getNodeAttentionContext } from "./get-node-attention-context";
 import { getWorkspaceTreeChange } from "./get-workspace-tree-change";
 import { collapseMoveTree } from "./move-tree-state";
 import type { MoveTreeEditorState } from "./move-tree-state";
@@ -479,24 +480,29 @@ export class TreeTYController implements WorkspaceModelSource, vscode.Disposable
       },
     );
 
+    // The provider can replace the entry's node while the picker is open.
+    const attentionTarget = { ...nodeTreeEntry };
+    const attentionContext = getNodeAttentionContext(attentionTarget.treeNode);
+
+    if (attentionContext === "clearAttention" || attentionContext === "mixedAttention") {
+      nodeActionQuickPickItems.push({
+        execute: () => this.writeNodeAttention(attentionTarget, true),
+        label: "$(bell) Mark attention",
+      });
+    }
+
+    if (attentionContext === "needsAttention" || attentionContext === "mixedAttention") {
+      nodeActionQuickPickItems.push({
+        execute: () => this.writeNodeAttention(attentionTarget, false),
+        label: "$(bell-slash) Clear attention",
+      });
+    }
+
     if (nodeTreeEntry.treeNode.kind === "terminal") {
       const terminalSessionState = this.getTerminalSessionState(
         nodeTreeEntry.workspaceModel,
         nodeTreeEntry.treeNode.id,
       );
-      const terminalNeedsAttention = Boolean(
-        nodeTreeEntry.workspaceModel.treeState.nodes[
-          nodeTreeEntry.treeNode.id
-        ]?.needsAttention,
-      );
-
-      nodeActionQuickPickItems.push({
-        execute: () =>
-          this.setTerminalAttention(nodeTreeEntry, !terminalNeedsAttention),
-        label: terminalNeedsAttention
-          ? "$(bell-slash) Clear attention"
-          : "$(bell) Mark needs attention",
-      });
 
       nodeActionQuickPickItems.push({
         execute: () => this.copyTerminalLink(nodeTreeEntry),
@@ -832,11 +838,28 @@ export class TreeTYController implements WorkspaceModelSource, vscode.Disposable
 
     if (terminalNeedsAttention === needsAttention) return;
 
+    await this.writeNodeAttention(nodeTreeEntry, needsAttention);
+  }
+
+  public async setGroupAttention(
+    nodeTreeEntry: NodeTreeEntry,
+    needsAttention: boolean,
+  ): Promise<void> {
+    if (nodeTreeEntry.treeNode.kind !== "group") return;
+
+    await this.writeNodeAttention(nodeTreeEntry, needsAttention);
+  }
+
+  private async writeNodeAttention(
+    nodeTreeEntry: NodeTreeEntry,
+    needsAttention: boolean,
+  ): Promise<void> {
     await setTreeNodeAttention(
       nodeTreeEntry.workspaceModel.configFileUri.fsPath,
-      nodeTreeEntry.treeNode.id,
+      nodeTreeEntry.treeNode,
       needsAttention,
     );
+
     await this.queueWorkspaceOperation(() =>
       this.reconcileWorkspace(
         nodeTreeEntry.workspaceModel.stateFileUri,

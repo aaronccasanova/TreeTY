@@ -142,6 +142,7 @@ treety metadata set-path api-server /integrations/example/id '"example-123"'
 treety configure api-server -- pnpm dev
 treety move api-server --before api-shell
 treety attention set api-server
+treety attention clear services
 treety remove api-server --yes
 ```
 
@@ -253,7 +254,9 @@ Terminal rows open or reveal their native terminal when selected. Hover controls
 
 Move uses a searchable, collapsible representation of the tree with inline controls on each destination. The tree starts fully expanded. As in the TreeTY sidebar, its top-right collapse control first collapses groups while keeping the root open, then collapses the root on the next click. When no top-level groups are expanded, it closes the root immediately. The collapse and expand controls clear any active search. The expand control opens every group. Insert above or below any node, or move inside a root or group. The editor stays to one row per node and supports terminals, whole groups, and cross-group moves. Watched configuration changes reconcile only the affected tree. Existing sessions survive moves, renames, metadata changes, and launch-setting changes. Removed leaves close their matching sessions.
 
-Attention is independent from stopped, starting, idle, running, and failed status. Known activity displays a native spinner after one second. Ordinary shell commands lasting at least five seconds mark completion attention, and explicit reporters can supply their own activity and completion signal. Configure animation globally with `treety.activityAnimation` or per terminal through **Configure > Activity animation**. See [status, activity, and attention](packages/vscode/README.md#status-activity-and-attention) for shell integration requirements and accessibility settings. `treety attention set` or **Mark needs attention** from the terminal's VS Code actions gear or right-click menu adds a small `!` decoration to a terminal and its ancestor groups. Both menus also offer **Clear attention**. Opening or revealing that terminal clears it automatically.
+Attention is independent from stopped, starting, idle, running, and failed status. Known activity displays a native spinner after one second. Ordinary shell commands lasting at least five seconds mark completion attention, and explicit reporters can supply their own activity and completion signal. Configure animation globally with `treety.activityAnimation` or per terminal through **Configure > Activity animation**. See [status, activity, and attention](packages/vscode/README.md#status-activity-and-attention) for shell integration requirements and accessibility settings.
+
+Use **Mark attention** or **Clear attention** from the actions gear or right-click menu on a terminal or group. The CLI equivalents are `treety attention set <node-id>` and `treety attention clear <node-id>`. A group action applies to all terminals in the group and its subgroups. The `!` stays on each ancestor while any descendant needs attention. Opening or revealing one terminal clears only its mark.
 
 ### Recover native terminals
 

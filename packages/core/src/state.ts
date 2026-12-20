@@ -20,6 +20,13 @@ import { getTreeNode } from "./tree-editor";
 
 type UnknownRecord = Record<string, unknown>;
 
+type TreeNodeAttentionTarget = string | Pick<TreeNodeConfig, "id" | "kind">;
+
+export interface TreeNodeAttentionResult {
+  treeState: TreeState;
+  groupTerminalNodeIds?: string[];
+}
+
 export interface SetTreeNodeActivityOptions {
   action: "register" | "busy" | "idle" | "unregister";
   sessionId: string;
@@ -221,11 +228,30 @@ export async function loadTreeStateFile(
 
 export async function setTreeNodeAttention(
   treeConfigFilePath: string,
-  nodeId: string,
+  target: TreeNodeAttentionTarget,
   needsAttention: boolean,
   expectedSessionId?: string,
 ): Promise<TreeState> {
-  return await mutateTreeStateFile(
+  const attentionResult = await setTreeNodeAttentionWithResult(
+    treeConfigFilePath,
+    target,
+    needsAttention,
+    expectedSessionId,
+  );
+
+  return attentionResult.treeState;
+}
+
+export async function setTreeNodeAttentionWithResult(
+  treeConfigFilePath: string,
+  target: TreeNodeAttentionTarget,
+  needsAttention: boolean,
+  expectedSessionId?: string,
+): Promise<TreeNodeAttentionResult> {
+  const nodeId = typeof target === "string" ? target : target.id;
+  let groupTerminalNodeIds: string[] | undefined;
+
+  const treeState = await mutateTreeStateFile(
     treeConfigFilePath,
     () => loadDocumentFile(treeConfigFilePath, parseTreeConfigContent),
     (treeState, treeConfig) => {
@@ -235,27 +261,45 @@ export async function setTreeNodeAttention(
         throw new TreeStateError(`Tree node "${nodeId}" does not exist.`);
       }
 
-      if (treeNodeConfig.kind !== "terminal") {
-        throw new TreeStateError("Only terminal nodes can need attention.");
+      if (typeof target !== "string" && target.kind !== treeNodeConfig.kind) {
+        throw new TreeStateError(`Tree node "${nodeId}" is no longer a ${target.kind}.`);
       }
 
-      const treeNodeState = getTreeNodeState(treeState, nodeId) ?? {};
+      if (expectedSessionId !== undefined) {
+        if (treeNodeConfig.kind !== "terminal") {
+          throw new TreeStateError("Session-specific attention requires a terminal node.");
+        }
 
-      if (expectedSessionId !== undefined && !getTreeNodeSessionState(treeNodeState, expectedSessionId)) {
-        return treeState;
+        if (!getTreeNodeSessionState(getTreeNodeState(treeState, nodeId), expectedSessionId)) {
+          return treeState;
+        }
       }
 
-      if (needsAttention) {
-        treeNodeState.needsAttention = true;
-      } else {
-        delete treeNodeState.needsAttention;
+      if (treeNodeConfig.kind === "group") {
+        groupTerminalNodeIds = [...getTerminalNodeIds(treeNodeConfig.children)];
       }
 
-      treeState.nodes = { ...treeState.nodes, [nodeId]: treeNodeState };
+      const nodes = new Map(Object.entries(treeState.nodes));
+
+      for (const terminalNodeId of groupTerminalNodeIds ?? [nodeId]) {
+        const treeNodeState = nodes.get(terminalNodeId);
+
+        if (!needsAttention) {
+          if (treeNodeState) delete treeNodeState.needsAttention;
+
+          continue;
+        }
+
+        nodes.set(terminalNodeId, { ...treeNodeState, needsAttention: true });
+      }
+
+      treeState.nodes = Object.fromEntries(nodes);
 
       return treeState;
     },
   );
+
+  return { treeState, groupTerminalNodeIds };
 }
 
 export async function registerTreeNodeSession(

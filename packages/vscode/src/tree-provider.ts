@@ -7,6 +7,7 @@ import type {
 } from "@treety/core";
 import * as vscode from "vscode";
 
+import { getNodeAttentionContext } from "./get-node-attention-context";
 import type { TerminalActivity } from "./terminal-activity";
 import { getTerminalPresentation } from "./terminal-presentation";
 import { TreeExpansionState } from "./tree-expansion-state";
@@ -217,51 +218,37 @@ export class TreeTYTreeProvider
     workspaceModelChange: WorkspaceModelChange,
   ): void {
     if (workspaceModelChange.kind === "configuration" || workspaceModelChange.kind === "attention") {
-      this.updateNodeTreeEntries(workspaceModelChange.workspaceId);
-    }
+      const refreshedEntries = this.updateNodeTreeEntries(workspaceModelChange.workspaceId);
+      const nodeTreeEntryById = this.nodeTreeEntryByWorkspaceId.get(workspaceModelChange.workspaceId);
 
-    if (workspaceModelChange.kind !== "terminal" && workspaceModelChange.kind !== "tree") {
       this.updateFileDecorations();
-    }
 
-    if (workspaceModelChange.kind === "configuration") {
-      const workspaceModel = this.workspaceModelSource.getWorkspaceModels().find(
-        (candidateWorkspaceModel) => candidateWorkspaceModel.id === workspaceModelChange.workspaceId,
-      );
+      if (workspaceModelChange.kind === "configuration") {
+        const workspaceModel = this.workspaceModelSource.getWorkspaceModels().find(
+          (candidateWorkspaceModel) => candidateWorkspaceModel.id === workspaceModelChange.workspaceId,
+        );
 
-      if (!workspaceModel) return;
+        if (!workspaceModel) return;
 
-      const refreshedEntries = new Set<TreeEntry>();
+        for (const parentId of workspaceModelChange.parentIds) {
+          const treeEntry = parentId === undefined
+            ? this.getWorkspaceTreeEntry(workspaceModel)
+            : nodeTreeEntryById?.get(parentId);
 
-      for (const parentId of workspaceModelChange.parentIds) {
-        const treeEntry = parentId === undefined
-          ? this.getWorkspaceTreeEntry(workspaceModel)
-          : this.nodeTreeEntryByWorkspaceId.get(workspaceModel.id)?.get(parentId);
-
-        if (treeEntry) refreshedEntries.add(treeEntry);
+          if (treeEntry) refreshedEntries.add(treeEntry);
+        }
       }
 
       for (const nodeId of workspaceModelChange.nodeIds) {
-        const treeEntry = this.nodeTreeEntryByWorkspaceId.get(workspaceModel.id)?.get(nodeId);
+        const nodeTreeEntry = nodeTreeEntryById?.get(nodeId);
 
-        if (treeEntry) refreshedEntries.add(treeEntry);
+        if (!nodeTreeEntry) continue;
+        if (workspaceModelChange.kind === "attention" && nodeTreeEntry.treeNode.kind === "group") continue;
+
+        refreshedEntries.add(nodeTreeEntry);
       }
 
       for (const treeEntry of refreshedEntries) this.treeDataChangeEmitter.fire(treeEntry);
-
-      return;
-    }
-
-    if (workspaceModelChange.kind === "attention") {
-      for (const nodeId of workspaceModelChange.nodeIds) {
-        const nodeTreeEntry = this.nodeTreeEntryByWorkspaceId
-          .get(workspaceModelChange.workspaceId)
-          ?.get(nodeId);
-
-        if (nodeTreeEntry?.treeNode.kind === "terminal") {
-          this.treeDataChangeEmitter.fire(nodeTreeEntry);
-        }
-      }
 
       return;
     }
@@ -279,6 +266,7 @@ export class TreeTYTreeProvider
     }
 
     if (workspaceModelChange.kind === "workspace") {
+      this.updateFileDecorations();
       this.nodeTreeEntryByWorkspaceId.clear();
       this.workspaceTreeEntryById.clear();
     }
@@ -321,13 +309,14 @@ export class TreeTYTreeProvider
     return nodeTreeEntry;
   }
 
-  private updateNodeTreeEntries(workspaceId: string): void {
+  private updateNodeTreeEntries(workspaceId: string): Set<TreeEntry> {
+    const refreshedEntries = new Set<TreeEntry>();
     const workspaceModel = this.workspaceModelSource.getWorkspaceModels().find(
       (candidateWorkspaceModel) => candidateWorkspaceModel.id === workspaceId,
     );
     const nodeTreeEntryById = this.nodeTreeEntryByWorkspaceId.get(workspaceId);
 
-    if (!workspaceModel || workspaceModel.kind !== "configured" || !nodeTreeEntryById) return;
+    if (!workspaceModel || workspaceModel.kind !== "configured" || !nodeTreeEntryById) return refreshedEntries;
 
     const treeNodeById = new Map(getTreeNodes(workspaceModel.resolvedTreeConfig.tree).map((treeNode) => [treeNode.id, treeNode]));
 
@@ -339,9 +328,19 @@ export class TreeTYTreeProvider
         continue;
       }
 
+      // Refresh a group only when its menu changes, including after nested moves.
+      if (
+        treeNode.kind === "group" &&
+        getNodeAttentionContext(treeNode) !== getNodeAttentionContext(nodeTreeEntry.treeNode)
+      ) {
+        refreshedEntries.add(nodeTreeEntry);
+      }
+
       nodeTreeEntry.treeNode = treeNode;
       nodeTreeEntry.workspaceModel = workspaceModel;
     }
+
+    return refreshedEntries;
   }
 
   private updateFileDecorations(): void {
@@ -465,7 +464,7 @@ function buildGroupTreeItem(nodeTreeEntry: NodeTreeEntry, expanded: boolean): vs
     nodeTreeEntry.treeNode.id,
   );
   groupTreeItem.iconPath = new vscode.ThemeIcon("folder");
-  groupTreeItem.contextValue = "treetyGroup";
+  groupTreeItem.contextValue = `treetyGroup.${getNodeAttentionContext(nodeTreeEntry.treeNode)}`;
   groupTreeItem.tooltip = buildNodeTooltip(nodeTreeEntry);
 
   return groupTreeItem;
@@ -480,11 +479,7 @@ function buildTerminalTreeItem(
     nodeTreeEntry.treeNode.name,
     vscode.TreeItemCollapsibleState.None,
   );
-  const terminalAttentionContext = nodeTreeEntry.workspaceModel.treeState.nodes[
-    nodeTreeEntry.treeNode.id
-  ]?.needsAttention
-    ? "needsAttention"
-    : "clearAttention";
+  const terminalAttentionContext = getNodeAttentionContext(nodeTreeEntry.treeNode);
 
   terminalTreeItem.id = getNodeTreeItemId(nodeTreeEntry);
   terminalTreeItem.resourceUri = getNodeDecorationUri(

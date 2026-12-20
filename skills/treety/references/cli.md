@@ -249,7 +249,7 @@ treety metadata set <node-id> '{"owner":"platform"}' --config /absolute/path/to/
 
 Whole-value `metadata set` still replaces metadata. Use JSON Pointer path operations for targeted object changes. They preserve unrelated properties, create missing object parents, and reject incompatible traversal. Inside the target leaf, omit `<node-id>`.
 
-Set or clear durable local attention:
+Use a terminal ID to update one mark or a group ID to update every terminal in its subtree.
 
 ```sh
 treety attention set <node-id>

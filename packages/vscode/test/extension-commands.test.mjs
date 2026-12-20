@@ -161,6 +161,28 @@ nodeTest.test("registered node commands resolve raw targets and await their bool
   assert.deepEqual(fixture.errors, []);
 });
 
+nodeTest.test("group attention commands resolve a group by ID or tree entry", async (testContext) => {
+  const fixture = createFixture();
+
+  testContext.after(() => fixture.extension.deactivate());
+  await fixture.extension.activate(fixture.context);
+
+  const group = { kind: "group", id: "group", name: "Services", children: [] };
+  const attentionChanges = [];
+
+  fixture.workspaceModel.resolvedTreeConfig.tree.push(group);
+  fixture.controller.setGroupAttention = async (nodeTreeEntry, needsAttention) => {
+    assert.equal(nodeTreeEntry.treeNode, group);
+    attentionChanges.push(needsAttention);
+  };
+
+  const groupTreeEntry = fixture.extension.resolveCommandNodeEntry([fixture.workspaceModel], "group");
+
+  await fixture.vscode.commands.executeCommand("treety.markGroupAttention", groupTreeEntry);
+  await fixture.vscode.commands.executeCommand("treety.clearGroupAttention", "group");
+  assert.deepEqual(attentionChanges, [true, false]);
+});
+
 nodeTest.test("stop registration preserves default confirmation and forwards explicit overrides", async (testContext) => {
   const fixture = createFixture();
 

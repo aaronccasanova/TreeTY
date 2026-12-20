@@ -54,7 +54,8 @@ treety metadata set <node-id> '{"owner":"platform","tags":["api"]}'
 treety metadata set-path <node-id> /integrations/example/id '"example-123"'
 treety configure <node-id> -- pnpm dev
 treety move <node-id> --before <sibling-id>
-treety attention set <node-id>
+treety attention set api-server
+treety attention clear services
 ```
 
 TreeTY uses `.treety/tree.json` in the current workspace. If that file does not exist, commands fall back to the global tree at `$XDG_CONFIG_HOME/treety/tree.json` or `~/.config/treety/tree.json`.
@@ -74,7 +75,9 @@ Inside a terminal created by a TreeTY host adapter, `treety current`, `treety co
 
 Tree and attention mutations use bounded cooperative locks and atomic replacement, so concurrent TreeTY commands preserve one another. Local attention lives in `.treety/state.json`; a custom config such as `review.json` uses `review.state.json`.
 
-Use `move --before <sibling-id>` or `move --after <sibling-id>` for explicit ordering. Use a command after `configure ... --` to set a terminal startup command, or `--clear-command` to remove it. `metadata set-path` and `metadata clear-path` apply targeted JSON Pointer changes. `attention set` and `attention clear` default to the current `TREETY_NODE_ID` inside a TreeTY terminal.
+Use `move --before <sibling-id>` or `move --after <sibling-id>` for explicit ordering. Use a command after `configure ... --` to set a terminal startup command, or `--clear-command` to remove it. `metadata set-path` and `metadata clear-path` apply targeted JSON Pointer changes.
+
+Use `treety attention set <node-id>` or `treety attention clear <node-id>` on a terminal or group. An explicit group ID, positional or supplied with `--node`, targets every current terminal in that group and its subgroups in one state update. Empty groups are a no-op. Omitting the ID inside a TreeTY terminal targets only the current terminal.
 
 When a script reads a node before deciding which settings to change, pass that complete node JSON from `treety show` as `configure --if-node <json>`. TreeTY compares the snapshot with the latest node while holding the configuration lock. If any node field changed, the entire configure operation fails without writing. Read the node again and reconsider the intended update before retrying. JSON property order does not matter, and changes to other nodes do not prevent the update.
 
@@ -93,7 +96,10 @@ Every mutation command accepts `--json`. Without it, the existing human-readable
 | `init` | `{ "configFilePath": "...", "config": { ... } }` |
 | `add`, `rename`, `configure`, `move`, and `metadata` mutations | `{ "configFilePath": "...", "node": { ... } }` |
 | `remove` | `{ "configFilePath": "...", "removedNodeIds": ["..."] }` |
-| `attention` and `activity` | `{ "configFilePath": "...", "nodeId": "...", "state": { ... } }` |
+| Terminal `attention` and `activity` | `{ "configFilePath": "...", "nodeId": "...", "state": { ... } }` |
+| Group `attention` | `{ "configFilePath": "...", "nodeId": "...", "terminalNodeIds": ["..."], "needsAttention": true }` |
+
+For group attention, `nodeId` identifies the group. `terminalNodeIds` lists all targeted terminals, including those already in the requested state. `needsAttention` is the requested value. Groups have no stored attention of their own.
 
 `node` is the stored node from that mutation, including a generated ID for `add`. `removedNodeIds` includes descendants. `state` is the node's returned local state, including any runtime sessions and activity. An empty state is `{}`. Receipts use the mutation's result rather than a second read, so a later writer cannot change the reported snapshot. They do not combine configuration and runtime state into a single transaction.
 
