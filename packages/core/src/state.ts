@@ -20,13 +20,6 @@ import { getTreeNode } from "./tree-editor";
 
 type UnknownRecord = Record<string, unknown>;
 
-type TreeNodeAttentionTarget = string | Pick<TreeNodeConfig, "id" | "kind">;
-
-export interface TreeNodeAttentionResult {
-  treeState: TreeState;
-  groupTerminalNodeIds?: string[];
-}
-
 export interface SetTreeNodeActivityOptions {
   action: "register" | "busy" | "idle" | "unregister";
   sessionId: string;
@@ -224,6 +217,13 @@ export async function loadTreeStateFile(
 
     throw error;
   }
+}
+
+type TreeNodeAttentionTarget = string | Pick<TreeNodeConfig, "id" | "kind">;
+
+export interface TreeNodeAttentionResult {
+  treeState: TreeState;
+  groupTerminalNodeIds?: string[];
 }
 
 export async function setTreeNodeAttention(
