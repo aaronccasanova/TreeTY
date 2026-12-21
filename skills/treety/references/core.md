@@ -101,6 +101,6 @@ Do not add VS Code imports, terminal-emulator assumptions, or host-specific path
 
 Use `registerTreeNodeSession` and `clearTreeNodeSession` to register and retire host runtime sessions. Use `setTreeNodeActivity` for explicit `register`, `busy`, `idle`, and `unregister` operations. The generic metadata pointer guard can require that the reporter ID still matches current integration metadata. Busy clears attention atomically, and idle can set attention atomically. Activity writes must preserve independent attention. Read through `getTreeNodeActivity` with the exact runtime session ID, rather than treating persisted activity as authoritative without its session and metadata guards.
 
-To opt out of one default behavior, register with `signals: "activity"` to preserve attention on every report, including busy, or `signals: "attention"` to control attention while activity stays unknown. An explicit unknown state suppresses inferred shell activity and shell completion marks.
+Pass `preserveAttention: true` on each busy report to leave existing marks alone. Use `reportTreeNodeAttention` with `register`, `set`, `clear`, and `unregister` to manage attention independently of activity. Each registration has its own process and metadata guards within the host session.
 
 Do not infer attention from the presence of a `state.nodes` entry. Check `needsAttention`. Runtime sessions can exist without attention. Multiple sessions under one node support independent native terminals across windows.

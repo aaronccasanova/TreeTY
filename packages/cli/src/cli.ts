@@ -13,10 +13,12 @@ import {
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
+  reportTreeNodeAttention,
   RestartPolicy,
+  SetTreeNodeActivityOptions,
   TerminalEnvironment,
   TreeConfig,
-  TreeNodeActivity,
+  TreeNodeReporter,
   TreeNodeConfig,
   TreeNodeDefaults,
   UpdateTreeNodeOptions,
@@ -89,7 +91,12 @@ export async function runCli(
         ? parsedCommandArguments.commandArguments[1]
         : commandName;
 
-      runCliOptions.output.writeOutput(getHelpContent(cliPackageConfig.version, helpCommandName));
+      const helpSubcommand = parsedCommandArguments.commandArguments[commandName === "help" ? 2 : 1];
+      const helpTopic = helpCommandName === "attention" && helpSubcommand === "report"
+        ? "attention report"
+        : helpCommandName;
+
+      runCliOptions.output.writeOutput(getHelpContent(cliPackageConfig.version, helpTopic));
 
       return 0;
     }
@@ -145,6 +152,10 @@ export async function runCli(
 
     if (commandName === "activity") {
       return await runActivityCommand(treeConfigCommandContext);
+    }
+
+    if (commandName === "attention" && parsedCommandArguments.commandArguments[1] === "report") {
+      return await runAttentionReportCommand(treeConfigCommandContext);
     }
 
     if (commandName === "attention") {
@@ -556,46 +567,10 @@ async function runActivityCommand(
   assertAllowedOptions(context.parsedCommandArguments, getCommandDefinition("activity").optionNames);
   assertNoCommandArguments(context.parsedCommandArguments, 2, "activity");
 
-  if (context.parsedCommandArguments.terminalCommandArguments.length > 0) {
-    throw new Error("Activity does not accept terminal command arguments.");
-  }
-
-  const action = context.parsedCommandArguments.commandArguments[1];
-
-  if (action !== "register" && action !== "busy" && action !== "idle" && action !== "unregister") {
-    throw new Error("Usage: treety activity <register|busy|idle|unregister> --reporter <id> --pid <pid>");
-  }
-
-  const sessionId = getOptionValue(context.parsedCommandArguments, "--session") ??
-    context.runCliOptions.environment[treeTYSessionIdEnvironmentName];
-  const reporterId = getOptionValue(context.parsedCommandArguments, "--reporter");
-  const processIdContent = getOptionValue(context.parsedCommandArguments, "--pid");
-  const attention = getOptionValue(context.parsedCommandArguments, "--attention");
-
-  if (!sessionId) {
-    throw new Error("Activity requires TREETY_SESSION_ID or --session <host-session-id>.");
-  }
-
-  if (!reporterId) throw new Error("Activity requires --reporter <id>.");
-  if (!processIdContent || !/^[1-9][0-9]*$/.test(processIdContent)) {
-    throw new Error("Activity --pid must be a positive integer.");
-  }
-
-  if (attention !== undefined && attention !== "set" && attention !== "clear") {
-    throw new Error('Activity --attention must be "set" or "clear".');
-  }
-
+  const activityOptions = getActivityOptions(context);
   const nodeId = getTargetNodeId(context);
+  const treeState = await setTreeNodeActivity(context.treeConfigFilePath, nodeId, activityOptions);
 
-  const treeState = await setTreeNodeActivity(context.treeConfigFilePath, nodeId, {
-    action,
-    sessionId,
-    reporterId,
-    processId: Number(processIdContent),
-    signals: getActivitySignals(context.parsedCommandArguments, action),
-    metadataPath: getOptionValue(context.parsedCommandArguments, "--metadata-path"),
-    needsAttention: attention === undefined ? undefined : attention === "set",
-  });
   writeMutationOutput(context, `Updated activity for ${nodeId} in ${context.treeConfigFilePath}`, {
     nodeId,
     state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
@@ -604,22 +579,72 @@ async function runActivityCommand(
   return 0;
 }
 
-function getActivitySignals(
-  parsedCommandArguments: ParsedCommandArguments,
-  action: string,
-): TreeNodeActivity["signals"] {
-  const signalOptions = getOptionValues(parsedCommandArguments, "--signals");
+async function runAttentionReportCommand(context: TreeConfigCommandContext): Promise<number> {
+  const commandDefinition = getCommandDefinition("attention report");
 
-  if (signalOptions.length === 0) return undefined;
-  if (action !== "register") throw new Error("Only activity register accepts --signals.");
-  if (signalOptions.length > 1) throw new Error("Pass --signals once with a comma-separated list.");
+  assertAllowedOptions(context.parsedCommandArguments, commandDefinition.optionNames);
+  assertNoCommandArguments(context.parsedCommandArguments, 3, "attention report");
 
-  const signals = signalOptions[0];
+  const action = context.parsedCommandArguments.commandArguments[2];
 
-  if (signals === "activity" || signals === "attention") return signals;
-  if (signals === "activity,attention" || signals === "attention,activity") return undefined;
+  if (action !== "register" && action !== "set" && action !== "clear" && action !== "unregister") {
+    throw new Error(`Usage: treety ${commandDefinition.usage[0]}`);
+  }
 
-  throw new Error('Use --signals with "activity", "attention", or both separated by a comma.');
+  const reporter = getReporter(context);
+  const nodeId = getTargetNodeId(context);
+  const treeState = await reportTreeNodeAttention(context.treeConfigFilePath, nodeId, { ...reporter, action });
+
+  writeMutationOutput(context, `Reported attention for ${nodeId} in ${context.treeConfigFilePath}`, {
+    nodeId,
+    state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
+  });
+
+  return 0;
+}
+
+function getActivityOptions(context: TreeConfigCommandContext): SetTreeNodeActivityOptions {
+  const action = context.parsedCommandArguments.commandArguments[1];
+
+  if (action !== "register" && action !== "busy" && action !== "idle" && action !== "unregister") {
+    throw new Error("Usage: treety activity <register|busy|idle|unregister> --reporter <id> --pid <pid>");
+  }
+
+  const reporter = getReporter(context);
+  const attention = getOptionValue(context.parsedCommandArguments, "--attention");
+
+  if (attention === undefined) return { ...reporter, action };
+  if (action === "busy" && attention === "preserve") return { ...reporter, action, preserveAttention: true };
+
+  if ((action === "register" || action === "idle") && (attention === "set" || attention === "clear")) {
+    return { ...reporter, action, needsAttention: attention === "set" };
+  }
+
+  throw new Error("Use --attention set or clear with register or idle, or --attention preserve with busy.");
+}
+
+function getReporter(context: TreeConfigCommandContext): TreeNodeReporter {
+  if (context.parsedCommandArguments.terminalCommandArguments.length > 0) {
+    throw new Error("Reporter commands do not accept terminal command arguments.");
+  }
+
+  const sessionId = getOptionValue(context.parsedCommandArguments, "--session") ??
+    context.runCliOptions.environment[treeTYSessionIdEnvironmentName];
+  const reporterId = getOptionValue(context.parsedCommandArguments, "--reporter");
+  const processIdContent = getOptionValue(context.parsedCommandArguments, "--pid");
+
+  if (!sessionId) throw new Error("Reporting requires TREETY_SESSION_ID or --session <host-session-id>.");
+  if (!reporterId) throw new Error("Reporting requires --reporter <id>.");
+  if (!processIdContent || !/^[1-9][0-9]*$/.test(processIdContent)) {
+    throw new Error("Reporter --pid must be a positive integer.");
+  }
+
+  return {
+    sessionId,
+    reporterId,
+    processId: Number(processIdContent),
+    metadataPath: getOptionValue(context.parsedCommandArguments, "--metadata-path"),
+  };
 }
 
 async function runAttentionCommand(

@@ -52,12 +52,15 @@ const optionDefinitions: Record<string, OptionDefinition> = {
   "clear-metadata": { description: "Remove node metadata" },
   "clear-command": { description: "Remove a terminal startup command" },
   reporter: { valueName: "id", description: "Identify the reporting integration instance" },
-  signals: { valueName: "list", description: "Select activity, attention, or both at registration (default activity,attention)" },
   pid: { valueName: "process-id", description: "PID of the process reporting work" },
   session: { valueName: "host-session-id", description: "Target a runtime session (defaults to TREETY_SESSION_ID)" },
   "metadata-path": { valueName: "pointer", description: "Require metadata at this JSON Pointer to equal reporter ID" },
-  attention: { valueName: "set|clear", description: "Change attention atomically with register or idle" },
+  attention: { valueName: "set|clear|preserve", description: "Set or clear on register or idle, or preserve on busy" },
 };
+
+const reporterOptionNames = [
+  "--config", "--global", "--metadata-path", "--node", "--reporter", "--pid", "--session", "--json",
+];
 
 const commandDefinitions: Record<string, CommandDefinition> = {
   init: {
@@ -139,19 +142,13 @@ const commandDefinitions: Record<string, CommandDefinition> = {
   },
   activity: {
     usage: ["activity <register|busy|idle|unregister> --reporter <id> --pid <pid> [options]"],
-    optionNames: [
-      "--attention",
-      "--config",
-      "--global",
-      "--metadata-path",
-      "--node",
-      "--reporter",
-      "--pid",
-      "--session",
-      "--signals",
-      "--json",
-    ],
-    notes: "Activity starts idle. Without activity, the host sees unknown. Busy clears attention only when attention is enabled. Unregister preserves attention. Node and session default to terminal context.",
+    optionNames: ["--attention", ...reporterOptionNames],
+    notes: "Register starts idle. Busy clears attention unless you pass --attention preserve. Unregister preserves attention.",
+  },
+  "attention report": {
+    usage: ["attention report <register|set|clear|unregister> --reporter <id> --pid <pid> [options]"],
+    optionNames: reporterOptionNames,
+    notes: "Register an independent attention reporter for a terminal session. Set and clear require the same reporter and PID. Activity is unchanged.",
   },
   attention: {
     usage: ["attention <set|clear> [node-id] [--node <node-id>] [--json]"],
@@ -270,6 +267,10 @@ export function getHelpContent(version: string, commandName?: string): string {
       return `  ${optionUsage.padEnd(34)} ${optionDefinition.description}`;
     });
     const notes = [commandDefinition.notes];
+
+    if (commandName === "attention") {
+      notes.push("For guarded terminal reports, run treety attention report --help.");
+    }
 
     if (commandDefinition.optionNames.includes("--node")) {
       notes.push("An omitted node ID defaults to TREETY_NODE_ID. An explicit empty ID is rejected.");

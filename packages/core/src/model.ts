@@ -99,17 +99,20 @@ export interface TerminalSessionState {
   exitCode?: number;
 }
 
-export interface TreeNodeActivity {
+export interface TreeNodeReporter {
   sessionId: string;
   reporterId: string;
   processId: number;
-  state: "busy" | "idle" | "unknown";
-  signals?: "activity" | "attention";
   metadataPath?: string;
+}
+
+export interface TreeNodeActivity extends TreeNodeReporter {
+  state: "busy" | "idle";
 }
 
 export interface TreeNodeSessionState {
   activity?: TreeNodeActivity;
+  attentionReporter?: TreeNodeReporter;
 }
 
 export interface TreeNodeState {

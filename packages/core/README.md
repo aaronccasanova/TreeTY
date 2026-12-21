@@ -28,26 +28,20 @@ console.log(formatTreeConfigContent(treeConfig));
 
 ## Runtime activity
 
-Each local node state can hold `needsAttention: true` and a `sessions` registry keyed by host session ID. Each registered session can hold an `activity` record with `sessionId`, `reporterId`, `processId`, `state`, and optional `signals` and `metadataPath` fields. The JSON Pointer in `metadataPath` must resolve to `reporterId`. Activity belongs to one runtime session. Attention belongs to the persistent node and survives close, restart, and activity cleanup.
+Each local node state can hold `needsAttention: true` and a `sessions` registry keyed by host session ID. Each registered session can hold an `activity` record and a separate `attentionReporter` record. Both identify their owner with `sessionId`, `reporterId`, `processId`, and an optional `metadataPath` JSON Pointer. Only `activity` has a `state` of `"busy"` or `"idle"`. Attention belongs to the persistent node and survives close, restart, and reporter cleanup.
 
-Host adapters register live sessions with `registerTreeNodeSession(configFilePath, nodeId, sessionId)` and remove closed sessions with `clearTreeNodeSession(...)`. Registering the same session preserves activity after recovery. Different windows can register independent sessions for the same node. Hosts must unregister each retired session, including the previous session on restart. No host may clear another window's registry entries merely because it cannot see those terminals.
+Host adapters register live sessions with `registerTreeNodeSession(configFilePath, nodeId, sessionId)` and remove closed sessions with `clearTreeNodeSession(...)`. Registering the same session preserves both reporters after recovery. Different windows can register independent sessions for the same node. Hosts must unregister each retired session, including the previous session on restart. No host may clear another window's registry entries merely because it cannot see those terminals.
 
-Reporters use `setTreeNodeActivity(configFilePath, nodeId, options)` with an `action` of `register`, `busy`, `idle`, or `unregister`. Register replaces the previous reporter and its signal selection for that runtime session. Busy and idle require the currently registered reporter ID and PID. Unregister removes only the matching reporter and preserves attention, including after its metadata guard has been removed. All reporter writes require a registered host session.
+Use `setTreeNodeActivity(configFilePath, nodeId, options)` with an `action` of `register`, `busy`, `idle`, or `unregister`. Register installs an idle activity reporter. Busy clears attention by default. Pass `preserveAttention: true` on each busy update that should leave manual marks alone. Register and idle preserve attention unless `needsAttention` explicitly changes it.
 
-Only `register` accepts `options.signals`. The session's activity record stores this selection for subsequent reports.
+Use `reportTreeNodeAttention(configFilePath, nodeId, options)` to manage attention independently. Its `register` action claims the session's attention reporter slot. The registered owner can `set` or `clear` the node's mark, then `unregister`. These operations leave activity untouched, even if another process reports work in the same terminal.
 
-| `signals` | Activity seen by the host | Effect on attention |
-| --- | --- | --- |
-| Omitted | Starts `idle`, then follows `busy` and `idle` | `busy` clears attention. `register` and `idle` preserve it unless `needsAttention` is supplied. |
-| `"activity"` | Starts `idle`, then follows `busy` and `idle` | All reports preserve attention. Supplying `needsAttention` fails. |
-| `"attention"` | Always `unknown` | Same as omitted. |
-
-An explicit `unknown` state identifies a live attention-only reporter. Hosts should suppress inferred shell activity and completion marks while that reporter owns the command.
+Both APIs require a registered terminal session. Each registration replaces only its own kind of reporter. Later reports must match that reporter's ID and PID and retain any metadata guard. The value at `metadataPath` must still equal `reporterId`. Unregister removes only the matching reporter and preserves attention, including after its metadata guard has been removed.
 
 `register` and `unregister` are operations, not activity states. `busy` and `idle` describe reported work under TreeTY's convention, not operating-system scheduling states. `reporterId` is an opaque identifier for the reporting integration instance, not an operating-system user or process owner. `sessionId` identifies the terminal runtime created by a TreeTY host. It is distinct from a [POSIX session ID](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getsid.html). `processId` is the reporting process's [PID](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getpid.html).
 
-Activity writes acquire the config lock before the state lock so metadata guards and attention updates are ordered with config mutations. `getTreeNodeActivity(node, nodeState, sessionId)` validates the guard again when reading. Omitting `sessionId` only selects activity when exactly one session is registered. Hosts use native lifecycle evidence and may check the recorded reporter PID when needed. A PID is supplemental evidence, not a durable session identity.
+Both reporting APIs acquire the config lock before the state lock so metadata guards and attention updates are ordered with config mutations. `getTreeNodeActivity(node, nodeState, sessionId)` validates the guard again when reading. Omitting `sessionId` only selects activity when exactly one session is registered. Hosts use native lifecycle evidence and may check the recorded reporter PID when needed. A PID is supplemental evidence, not a durable session identity.
 
 `setTreeNodeAttention(configFilePath, nodeId, needsAttention, expectedSessionId?)` can guard native shell completion against a retired session. Explicit user attention changes can omit the guard. Terminal configuration also accepts `activityAnimation?: boolean` as a per-terminal visual preference.
 
-Upgrade the core, CLI, host adapter, and reporting integrations together before selecting individual signals. Older readers can discard `signals` during a write or reject an `unknown` activity state. Existing records without `signals` keep both behaviors. The bundled VS Code CLI stays aligned with its extension.
+Upgrade the core, CLI, host adapter, and reporting integrations together. Older readers can discard the independent attention reporter during a state write. The bundled VS Code CLI stays aligned with its extension.

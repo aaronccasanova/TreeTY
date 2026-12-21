@@ -36,7 +36,7 @@ Run `/treety-link` in Pi inside a TreeTY terminal. By default, TreeTY resumes th
 | --- | --- |
 | `/treety-link --features resume,activity` | Resume this session and show work without changing attention. |
 | `/treety-link --features activity` | Show work and keep your own startup command and directory. |
-| `/treety-link --features attention` | Clear and mark attention without showing a work spinner. |
+| `/treety-link --features attention` | Update attention and leave existing activity tracking alone. |
 | `/treety-link --features resume` | Configure startup without sending Pi activity or attention reports. |
 | `/treety-link` | Enable all three, including after an earlier selection. |
 
@@ -46,11 +46,11 @@ The `treety_link` tool takes the same selection as an optional array, for exampl
 
 ### What each feature controls
 
-- **Resume** sets the terminal's working directory to Pi's current directory and replaces its startup command with `pi --session <session-id>`. It leaves `restartPolicy` alone. Dropping resume removes the previous link's exact managed command, even when linking a replacement session. It keeps the directory and any custom command.
+- **Resume** sets the terminal's working directory to Pi's current directory and replaces its startup command with `pi --session <session-id>`. It leaves `restartPolicy` alone. Omitting resume leaves the working directory and startup command untouched, even if a previous link set them. To remove a managed resume command, unlink before switching features.
 - **Activity** shows busy during a run, including tools, retries, queued follow-ups, and automatic compaction. Pi reports idle on final `agent_settled` and while waiting for input. On Pi versions with UI prompt events, a blocking dialog temporarily shows idle. Manual `/compact` stays busy until it finishes, fails, or is cancelled.
 - **Attention** clears the mark when work starts and sets it on final settlement or successful manual compaction. A dialog or intermediate `agent_end` does not mark completion. When you omit attention, Pi leaves manual marks alone throughout the run.
 
-Activity and attention use a shared reporter. With attention alone, TreeTY shows activity as unknown and suppresses the enclosing shell command's spinner. With resume alone, no Pi reporter runs. The host's normal shell integration still applies.
+Pi only reports the features you select. With attention alone, another reporter or the shell can still drive the activity indicator. With resume alone, Pi sends no work or attention reports. When you change features, Pi retires its own previous reporter if needed. It leaves other processes' registrations alone for features you omit.
 
 ### Use a custom launcher
 
@@ -79,7 +79,7 @@ Run `/treety-unlink` to remove this session's ID and features and stop its repor
 
 Link and unlink use a single guarded configuration update. If the node changes concurrently, retry after checking the new settings. Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
 
-Update the Pi extension, CLI, and host together before selecting features. Older Pi extensions may ignore arguments and overwrite a custom startup command. Older TreeTY readers can discard the signal selection or reject an attention-only reporter's `unknown` state. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
+Update the Pi extension, CLI, and host together before selecting features. Older Pi extensions may ignore arguments and overwrite a custom startup command. Older CLIs lack `activity busy --attention preserve` and `attention report`. Older hosts can discard an independent attention registration when saving state. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
 
 The extension uses small local interfaces for the Pi APIs it calls. Pi executes `src/extension.ts` directly, while the package's build and test scripts compile it only for static validation and isolated tests.
 
