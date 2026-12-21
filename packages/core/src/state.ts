@@ -10,6 +10,7 @@ import {
   ResolvedTreeNode,
   JsonValue,
   TreeNodeActivity,
+  TreeNodeReporter,
   TreeNodeState,
   TreeNodeSessionState,
   TreeConfig,
@@ -20,14 +21,19 @@ import { getTreeNode } from "./tree-editor";
 
 type UnknownRecord = Record<string, unknown>;
 
-export interface SetTreeNodeActivityOptions {
-  action: "register" | "busy" | "idle" | "unregister";
-  sessionId: string;
-  reporterId: string;
-  processId: number;
-  metadataPath?: string;
-  needsAttention?: boolean;
+export type SetTreeNodeActivityOptions = TreeNodeReporter & (
+  | { action: "busy"; preserveAttention?: boolean; needsAttention?: never }
+  | { action: "register" | "idle"; needsAttention?: boolean; preserveAttention?: never }
+  | { action: "unregister"; needsAttention?: never; preserveAttention?: never }
+);
+
+export interface ReportTreeNodeAttentionOptions extends TreeNodeReporter {
+  action: "register" | "set" | "clear" | "unregister";
 }
+
+type TreeNodeReport =
+  | (SetTreeNodeActivityOptions & { target: "activity" })
+  | (ReportTreeNodeAttentionOptions & { target: "attentionReporter" });
 
 export class TreeStateError extends Error {
   public constructor(message: string) {
@@ -111,7 +117,7 @@ export function parseTreeStateContent(treeStateFileContent: string): TreeState {
       const sessions: Record<string, TreeNodeSessionState> = {};
 
       for (const [sessionId, sessionValue] of Object.entries(sessionRecords)) {
-        parseActivityIdentifier(sessionId, "Terminal session ID");
+        parseReporterIdentifier(sessionId, "Terminal session ID");
 
         const sessionRecord = getRecord(sessionValue, `Terminal session "${sessionId}"`);
         const session: TreeNodeSessionState = {};
@@ -121,6 +127,14 @@ export function parseTreeStateContent(treeStateFileContent: string): TreeState {
 
           if (session.activity.sessionId !== sessionId) {
             throw new TreeStateError(`State node "${nodeId}" activity must match its registered session.`);
+          }
+        }
+
+        if (sessionRecord.attentionReporter !== undefined) {
+          session.attentionReporter = parseTreeNodeReporter(sessionRecord.attentionReporter);
+
+          if (session.attentionReporter.sessionId !== sessionId) {
+            throw new TreeStateError(`State node "${nodeId}" attention reporter must match its registered session.`);
           }
         }
 
@@ -307,7 +321,7 @@ export async function registerTreeNodeSession(
   nodeId: string,
   sessionId: string,
 ): Promise<TreeState> {
-  parseActivityIdentifier(sessionId, "sessionId");
+  parseReporterIdentifier(sessionId, "sessionId");
 
   return await mutateTreeStateFile(
     treeConfigFilePath,
@@ -333,7 +347,7 @@ export async function clearTreeNodeSession(
   nodeId: string,
   sessionId: string,
 ): Promise<TreeState> {
-  parseActivityIdentifier(sessionId, "sessionId");
+  parseReporterIdentifier(sessionId, "sessionId");
 
   return await mutateTreeStateFile(
     treeConfigFilePath,
@@ -368,7 +382,7 @@ export function getTreeNodeActivity(
 
   if (treeNode.kind !== "terminal" || !treeNodeActivity) return undefined;
   if (selectedSessionId !== treeNodeActivity.sessionId) return undefined;
-  if (!getActivityMetadataMatches(treeNode, treeNodeActivity)) return undefined;
+  if (!getReporterMetadataMatches(treeNode, treeNodeActivity)) return undefined;
 
   return treeNodeActivity;
 }
@@ -377,6 +391,46 @@ export async function setTreeNodeActivity(
   treeConfigFilePath: string,
   nodeId: string,
   options: SetTreeNodeActivityOptions,
+): Promise<TreeState> {
+  if (!["register", "busy", "idle", "unregister"].includes(options.action)) {
+    throw new TreeStateError("Activity action must be register, busy, idle, or unregister.");
+  }
+
+  if (options.needsAttention !== undefined) {
+    if (typeof options.needsAttention !== "boolean") {
+      throw new TreeStateError("Activity needsAttention must be boolean.");
+    }
+
+    if (options.action !== "register" && options.action !== "idle") {
+      throw new TreeStateError("Only register and idle accept an attention change.");
+    }
+  }
+
+  if (options.preserveAttention !== undefined && (
+    options.action !== "busy" || typeof options.preserveAttention !== "boolean"
+  )) {
+    throw new TreeStateError("Only busy accepts a boolean preserveAttention option.");
+  }
+
+  return await writeTreeNodeReport(treeConfigFilePath, nodeId, { ...options, target: "activity" });
+}
+
+export async function reportTreeNodeAttention(
+  treeConfigFilePath: string,
+  nodeId: string,
+  options: ReportTreeNodeAttentionOptions,
+): Promise<TreeState> {
+  if (!["register", "set", "clear", "unregister"].includes(options.action)) {
+    throw new TreeStateError("Attention report action must be register, set, clear, or unregister.");
+  }
+
+  return await writeTreeNodeReport(treeConfigFilePath, nodeId, { ...options, target: "attentionReporter" });
+}
+
+async function writeTreeNodeReport(
+  treeConfigFilePath: string,
+  nodeId: string,
+  report: TreeNodeReport,
 ): Promise<TreeState> {
   // Keep metadata validation and attention updates ordered with config writes.
   let updatedTreeState: TreeState | undefined;
@@ -389,7 +443,7 @@ export async function setTreeNodeActivity(
       updatedTreeState = await mutateTreeStateFile(
         treeConfigFilePath,
         () => treeConfig,
-        (treeState) => updateTreeStateActivity(treeState, treeConfig, nodeId, options),
+        (treeState) => applyTreeNodeReport(treeState, treeConfig, nodeId, report),
       );
 
       return treeConfig;
@@ -508,123 +562,106 @@ function getRecord(value: unknown, location: string): UnknownRecord {
   throw new TreeStateError(`${location} must be an object.`);
 }
 
-function updateTreeStateActivity(
+function applyTreeNodeReport(
   treeState: TreeState,
   treeConfig: TreeConfig,
   nodeId: string,
-  options: SetTreeNodeActivityOptions,
+  report: TreeNodeReport,
 ): TreeState {
-  const treeNodeActivity = parseTreeNodeActivity({
-    sessionId: options.sessionId,
-    reporterId: options.reporterId,
-    processId: options.processId,
-    state: options.action === "busy" ? "busy" : "idle",
-    metadataPath: options.metadataPath,
-  });
-
-  if (!["register", "busy", "idle", "unregister"].includes(options.action)) {
-    throw new TreeStateError("Activity action must be register, busy, idle, or unregister.");
-  }
-
-  if (options.needsAttention !== undefined) {
-    if (typeof options.needsAttention !== "boolean") {
-      throw new TreeStateError("Activity needsAttention must be boolean.");
-    }
-
-    if (options.action !== "register" && options.action !== "idle") {
-      throw new TreeStateError("Only register and idle accept an attention change.");
-    }
-  }
-
+  const reporter = parseTreeNodeReporter(report);
   const treeNode = assertTerminalNode(treeConfig, nodeId);
   const treeNodeState = getTreeNodeState(treeState, nodeId);
-  const treeNodeSessionState = getTreeNodeSessionState(treeNodeState, options.sessionId);
+  const treeNodeSessionState = getTreeNodeSessionState(treeNodeState, reporter.sessionId);
 
   if (!treeNodeState || !treeNodeSessionState) {
-    throw new TreeStateError(`Terminal session "${options.sessionId}" is no longer current.`);
+    throw new TreeStateError(`Terminal session "${reporter.sessionId}" is no longer current.`);
   }
 
-  const previousTreeNodeActivity = treeNodeSessionState.activity;
+  if (report.action !== "register") {
+    const previousReporter = treeNodeSessionState[report.target];
 
-  if (options.action !== "register") {
     if (
-      previousTreeNodeActivity?.reporterId !== options.reporterId ||
-      previousTreeNodeActivity.processId !== options.processId ||
-      previousTreeNodeActivity.sessionId !== options.sessionId
+      previousReporter?.reporterId !== reporter.reporterId ||
+      previousReporter.processId !== reporter.processId ||
+      previousReporter.sessionId !== reporter.sessionId
     ) {
-      if (options.action === "unregister") return treeState;
+      if (report.action === "unregister") return treeState;
 
-      throw new TreeStateError("Activity reporter is no longer registered for this terminal.");
+      throw new TreeStateError("Reporter is no longer registered for this terminal.");
     }
 
-    if (options.action === "unregister") {
-      delete treeNodeSessionState.activity;
+    if (report.action === "unregister") {
+      delete treeNodeSessionState[report.target];
 
       return treeState;
     }
 
-    if (
-      options.metadataPath !== undefined &&
-      options.metadataPath !== previousTreeNodeActivity.metadataPath
-    ) {
-      throw new TreeStateError("Activity metadata guard cannot change after registration.");
+    if (reporter.metadataPath !== undefined && reporter.metadataPath !== previousReporter.metadataPath) {
+      throw new TreeStateError("Reporter metadata guard cannot change after registration.");
     }
 
-    treeNodeActivity.metadataPath = previousTreeNodeActivity.metadataPath;
+    if (previousReporter.metadataPath !== undefined) reporter.metadataPath = previousReporter.metadataPath;
   }
 
-  if (!getActivityMetadataMatches(treeNode, treeNodeActivity)) {
-    throw new TreeStateError("Activity reporter does not match the current node metadata.");
+  if (!getReporterMetadataMatches(treeNode, reporter)) {
+    throw new TreeStateError("Reporter does not match the current node metadata.");
   }
 
-  treeNodeSessionState.activity = treeNodeActivity;
+  let needsAttention: boolean | undefined;
 
-  if (options.action === "busy" || options.needsAttention === false) {
-    delete treeNodeState.needsAttention;
-  } else if (options.needsAttention === true) {
-    treeNodeState.needsAttention = true;
+  if (report.target === "activity") {
+    treeNodeSessionState.activity = { ...reporter, state: report.action === "busy" ? "busy" : "idle" };
+    needsAttention = report.action === "busy" && !report.preserveAttention ? false : report.needsAttention;
+  } else if (report.action === "register") {
+    treeNodeSessionState.attentionReporter = reporter;
+  } else {
+    needsAttention = report.action === "set";
   }
+
+  if (needsAttention === false) delete treeNodeState.needsAttention;
+  if (needsAttention === true) treeNodeState.needsAttention = true;
 
   return treeState;
 }
 
 function parseTreeNodeActivity(activityValue: unknown): TreeNodeActivity {
   const activityRecord = getRecord(activityValue, "Activity");
-  const sessionId = parseActivityIdentifier(activityRecord.sessionId, "Activity sessionId");
-  const reporterId = parseActivityIdentifier(activityRecord.reporterId, "Activity reporterId");
-
-  if (
-    typeof activityRecord.processId !== "number" ||
-    !Number.isSafeInteger(activityRecord.processId) ||
-    activityRecord.processId <= 0
-  ) {
-    throw new TreeStateError("Activity processId must be a positive integer.");
-  }
 
   if (activityRecord.state !== "busy" && activityRecord.state !== "idle") {
     throw new TreeStateError('Activity state must be "busy" or "idle".');
   }
 
-  const treeNodeActivity: TreeNodeActivity = {
-    sessionId,
-    reporterId,
-    processId: activityRecord.processId,
-    state: activityRecord.state,
-  };
-
-  if (activityRecord.metadataPath !== undefined) {
-    if (typeof activityRecord.metadataPath !== "string") {
-      throw new TreeStateError("Activity metadataPath must be a JSON Pointer.");
-    }
-
-    parseActivityMetadataPath(activityRecord.metadataPath);
-    treeNodeActivity.metadataPath = activityRecord.metadataPath;
-  }
-
-  return treeNodeActivity;
+  return { ...parseTreeNodeReporter(activityRecord), state: activityRecord.state };
 }
 
-function parseActivityIdentifier(identifier: unknown, location: string): string {
+function parseTreeNodeReporter(reporterValue: unknown): TreeNodeReporter {
+  const reporterRecord = getRecord(reporterValue, "Reporter");
+  const sessionId = parseReporterIdentifier(reporterRecord.sessionId, "Reporter sessionId");
+  const reporterId = parseReporterIdentifier(reporterRecord.reporterId, "Reporter reporterId");
+
+  if (
+    typeof reporterRecord.processId !== "number" ||
+    !Number.isSafeInteger(reporterRecord.processId) ||
+    reporterRecord.processId <= 0
+  ) {
+    throw new TreeStateError("Reporter processId must be a positive integer.");
+  }
+
+  const reporter: TreeNodeReporter = { sessionId, reporterId, processId: reporterRecord.processId };
+
+  if (reporterRecord.metadataPath !== undefined) {
+    if (typeof reporterRecord.metadataPath !== "string") {
+      throw new TreeStateError("Reporter metadataPath must be a JSON Pointer.");
+    }
+
+    parseReporterMetadataPath(reporterRecord.metadataPath);
+    reporter.metadataPath = reporterRecord.metadataPath;
+  }
+
+  return reporter;
+}
+
+function parseReporterIdentifier(identifier: unknown, location: string): string {
   if (typeof identifier === "string" && /^[^\s\u0000-\u001f\u007f]+$/.test(identifier)) {
     return identifier;
   }
@@ -632,11 +669,11 @@ function parseActivityIdentifier(identifier: unknown, location: string): string 
   throw new TreeStateError(`${location} must be a non-empty identifier without whitespace.`);
 }
 
-function parseActivityMetadataPath(metadataPath: string): string[] {
+function parseReporterMetadataPath(metadataPath: string): string[] {
   if (metadataPath === "") return [];
 
   if (!metadataPath.startsWith("/") || /~(?:[^01]|$)/.test(metadataPath)) {
-    throw new TreeStateError("Activity metadataPath must be a valid JSON Pointer.");
+    throw new TreeStateError("Reporter metadataPath must be a valid JSON Pointer.");
   }
 
   return metadataPath.slice(1).split("/").map((metadataPathSegment) =>
@@ -644,15 +681,15 @@ function parseActivityMetadataPath(metadataPath: string): string[] {
   );
 }
 
-function getActivityMetadataMatches(
+function getReporterMetadataMatches(
   treeNode: TreeNodeConfig | ResolvedTreeNode,
-  treeNodeActivity: TreeNodeActivity,
+  reporter: TreeNodeReporter,
 ): boolean {
-  if (treeNodeActivity.metadataPath === undefined) return true;
+  if (reporter.metadataPath === undefined) return true;
 
   let metadataValue = treeNode.metadata;
 
-  for (const metadataPathSegment of parseActivityMetadataPath(treeNodeActivity.metadataPath)) {
+  for (const metadataPathSegment of parseReporterMetadataPath(reporter.metadataPath)) {
     if (
       typeof metadataValue !== "object" ||
       metadataValue === null ||
@@ -664,7 +701,7 @@ function getActivityMetadataMatches(
     metadataValue = (metadataValue as Record<string, JsonValue>)[metadataPathSegment];
   }
 
-  return metadataValue === treeNodeActivity.reporterId;
+  return metadataValue === reporter.reporterId;
 }
 
 function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeNodeConfig {
@@ -675,7 +712,7 @@ function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeNodeCon
   }
 
   if (treeNode.kind !== "terminal") {
-    throw new TreeStateError("Only terminal nodes can report activity.");
+    throw new TreeStateError("Only terminal nodes can register reporters.");
   }
 
   return treeNode;

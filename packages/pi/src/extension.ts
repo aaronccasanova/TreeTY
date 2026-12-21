@@ -30,26 +30,40 @@ interface PiToolResult {
   details: undefined;
 }
 
+type PiLinkFeature = typeof piLinkFeatures[number];
+
+interface PiSessionLink {
+  sessionId: string;
+  features: PiLinkFeature[];
+}
+
 interface PiTool {
   name: string;
   label: string;
   description: string;
   parameters: {
     type: "object";
-    properties: Record<string, never>;
+    properties: Record<string, unknown>;
     additionalProperties: false;
   };
+  prepareArguments?(parameters: unknown): Record<string, unknown>;
   executionMode: "sequential";
   execute(
     toolCallId: string,
-    parameters: Record<string, never>,
+    parameters: { features?: unknown },
     signal: AbortSignal | undefined,
     onUpdate: ((toolResult: PiToolResult) => void) | undefined,
     extensionContext: PiExtensionContext,
   ): Promise<PiToolResult>;
 }
 
-interface PiSessionUnlinkResult {
+type PiReporter =
+  | { kind: "activity"; sessionId: string; attention: boolean }
+  | { kind: "attention"; sessionId: string };
+
+type PiReport = "register" | "unregister" | "busy" | "idle" | "complete";
+
+interface PiLinkUpdate {
   changed: boolean;
   preservedCommand: boolean;
 }
@@ -82,12 +96,14 @@ interface PiExtensionAPI {
 const treeTYConfigFileEnvironmentName = "TREETY_CONFIG_FILE";
 const treeTYNodeIdEnvironmentName = "TREETY_NODE_ID";
 const treeTYSessionIdEnvironmentName = "TREETY_SESSION_ID";
+const piLinkFeatures = ["resume", "activity", "attention"] as const;
 const piSessionMetadataPath = "/integrations/pi/sessionId";
 
 export default function registerTreeTYExtension(
   extensionAPI: PiExtensionAPI,
 ): void {
-  let linkedPiSessionId: string | undefined;
+  let registeredReporter: PiReporter | undefined;
+  let reportingEnabled = false;
   let uiPromptActive = false;
   let pendingOperation = Promise.resolve();
 
@@ -101,51 +117,85 @@ export default function registerTreeTYExtension(
 
   const runLinkedOperation = (
     extensionContext: PiExtensionContext,
-    operation: (piSessionId: string) => Promise<void>,
+    operation: (reporter: PiReporter) => Promise<void>,
   ): Promise<void> => {
     // Capture before queueing: Pi can replace its session while an operation waits.
     const piSessionId = extensionContext.sessionManager.getSessionId();
 
     return runSerializedOperation(async () => {
-      if (linkedPiSessionId !== piSessionId) return;
+      if (!reportingEnabled || registeredReporter?.sessionId !== piSessionId) return;
 
-      await operation(piSessionId);
+      await operation(registeredReporter);
     });
+  };
+
+  const unregisterReporter = async (piSessionId: string): Promise<void> => {
+    if (registeredReporter?.sessionId !== piSessionId) return;
+
+    // Stop callbacks immediately, but retain ownership for a retry if cleanup fails.
+    reportingEnabled = false;
+    uiPromptActive = false;
+    await reportPiEvent(extensionAPI, registeredReporter, "unregister");
+    registeredReporter = undefined;
+  };
+
+  const updateReporter = async (
+    link: PiSessionLink | undefined,
+    extensionContext: PiExtensionContext,
+  ): Promise<void> => {
+    const reporter = getPiReporter(link);
+
+    reportingEnabled = false;
+
+    if (registeredReporter && (
+      registeredReporter.sessionId !== reporter?.sessionId ||
+      registeredReporter.kind !== reporter.kind
+    )) {
+      await unregisterReporter(registeredReporter.sessionId);
+    }
+
+    if (!reporter) return;
+
+    try {
+      await reportPiEvent(extensionAPI, reporter, "register");
+    } catch (registrationError) {
+      // A failed relink can leave the previous registration busy with callbacks disabled.
+      try {
+        await unregisterReporter(reporter.sessionId);
+      } catch {
+        // Keep the original error and retain ownership for a cleanup retry.
+      }
+
+      throw registrationError;
+    }
+
+    registeredReporter = reporter;
+    reportingEnabled = true;
+
+    if (!extensionContext.isIdle() && !uiPromptActive) {
+      await reportPiEvent(extensionAPI, reporter, "busy");
+    }
   };
 
   const linkSession = (
     extensionContext: PiExtensionContext,
     actionName: string,
+    features: PiLinkFeature[],
   ): Promise<string> => {
-    const piSessionId = extensionContext.sessionManager.getSessionId();
+    const link = { sessionId: extensionContext.sessionManager.getSessionId(), features };
+    const cwd = extensionContext.cwd;
 
     return runSerializedOperation(async () => {
       assertTreeTYEnvironment(process.env, actionName);
 
-      await runTreeTYCommand(extensionAPI, [
-        "configure",
-        "--cwd",
-        extensionContext.cwd,
-        "--",
-        "pi",
-        "--session",
-        piSessionId,
-      ]);
-      await runTreeTYCommand(extensionAPI, [
-        "metadata",
-        "set-path",
-        piSessionMetadataPath,
-        JSON.stringify(piSessionId),
-      ]);
-      await signalTreeTYActivity(extensionAPI, piSessionId, "register");
+      await updatePiSessionLink(extensionAPI, link.sessionId, { features, cwd });
+      await updateReporter(link, extensionContext);
 
-      linkedPiSessionId = piSessionId;
-
-      if (!extensionContext.isIdle() && !uiPromptActive) {
-        await signalTreeTYActivity(extensionAPI, piSessionId, "busy");
+      if (features.length === piLinkFeatures.length) {
+        return "TreeTY will resume this Pi session and show its activity and attention state.";
       }
 
-      return "TreeTY will resume this Pi session and show its activity and attention state.";
+      return `Linked this Pi session with ${features.join(" and ")}.`;
     });
   };
 
@@ -158,25 +208,25 @@ export default function registerTreeTYExtension(
     return runSerializedOperation(async () => {
       assertTreeTYEnvironment(process.env, actionName);
 
-      const piSessionUnlinkResult = await unlinkPiSession(extensionAPI, piSessionId);
+      const piLinkUpdate = await updatePiSessionLink(extensionAPI, piSessionId);
 
-      linkedPiSessionId = undefined;
-      await signalTreeTYActivity(extensionAPI, piSessionId, "unregister");
+      await unregisterReporter(piSessionId);
 
-      const message = piSessionUnlinkResult.changed
+      const message = piLinkUpdate.changed
         ? "Unlinked this Pi session. The terminal and saved conversation are preserved."
         : "This Pi session is already unlinked from this TreeTY terminal.";
 
-      return piSessionUnlinkResult.preservedCommand
+      return piLinkUpdate.preservedCommand
         ? `${message} The custom startup command was left unchanged.`
         : message;
     });
   };
 
   const linkCommand: PiCommand = {
-    description: "Link this Pi session to the current TreeTY terminal",
-    handler: async (_commandArguments, commandContext) => {
-      const message = await linkSession(commandContext, "/treety-link");
+    description: "Link this session to TreeTY. Optional --features resume,activity,attention (defaults to all).",
+    handler: async (commandArguments, commandContext) => {
+      const features = parseLinkArguments(commandArguments);
+      const message = await linkSession(commandContext, "/treety-link", features);
 
       commandContext.ui.notify(message, "info");
     },
@@ -200,11 +250,31 @@ export default function registerTreeTYExtension(
   extensionAPI.registerTool({
     name: "treety_link",
     label: "Link TreeTY session",
-    description: "Link the current Pi session to its TreeTY terminal, configure resume, and enable activity and attention signals. Requires a TreeTY terminal.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+    description: "Link this Pi session to its TreeTY terminal. Select the complete feature set. Resume configures startup and cwd, activity reports work, and attention clears on work and marks completion. Defaults to all three.",
+    parameters: {
+      type: "object",
+      properties: {
+        features: {
+          type: "array",
+          items: { type: "string", enum: piLinkFeatures },
+          minItems: 1,
+          uniqueItems: true,
+        },
+      },
+      additionalProperties: false,
+    },
+    prepareArguments: (parameters) => {
+      // Pi can coerce null to an omitted option, which would enable resume.
+      if (!getValueIsRecord(parameters) || (parameters.features !== undefined && !Array.isArray(parameters.features))) {
+        throw new Error("Supply features as an array of TreeTY feature names.");
+      }
+
+      return parameters;
+    },
     executionMode: "sequential",
-    execute: async (_toolCallId, _parameters, _signal, _onUpdate, extensionContext) => {
-      const message = await linkSession(extensionContext, "treety_link");
+    execute: async (_toolCallId, parameters, _signal, _onUpdate, extensionContext) => {
+      const features = parsePiLinkFeatures(parameters.features);
+      const message = await linkSession(extensionContext, "treety_link", features);
 
       return { content: [{ type: "text", text: message }], details: undefined };
     },
@@ -227,48 +297,46 @@ export default function registerTreeTYExtension(
     const piSessionId = extensionContext.sessionManager.getSessionId();
 
     return runSerializedOperation(async () => {
-      const previousPiSessionId = linkedPiSessionId;
-
-      linkedPiSessionId = undefined;
       uiPromptActive = false;
 
-      if (!getEnvironmentIsTreeTY(process.env)) return;
+      if (!getEnvironmentIsTreeTY(process.env)) {
+        reportingEnabled = false;
+        registeredReporter = undefined;
 
-      if (previousPiSessionId && previousPiSessionId !== piSessionId) {
-        await signalTreeTYActivity(extensionAPI, previousPiSessionId, "unregister");
+        return;
       }
 
-      // Launch-time metadata can still describe a link removed in this terminal.
-      const treeTYNodeMetadataContent = await getTreeTYNodeMetadataContent(extensionAPI);
+      // A failed or stale metadata read must not leave the previous reporter active.
+      let link: PiSessionLink | undefined;
 
-      if (!getSessionIsLinked(piSessionId, treeTYNodeMetadataContent)) return;
+      try {
+        const metadataContent = await getTreeTYNodeMetadataContent(extensionAPI);
+        const piSessionLink = getPiSessionLink(JSON.parse(metadataContent));
 
-      await signalTreeTYActivity(extensionAPI, piSessionId, "register");
-      linkedPiSessionId = piSessionId;
-
-      if (!extensionContext.isIdle()) {
-        await signalTreeTYActivity(extensionAPI, piSessionId, "busy");
+        if (piSessionLink?.sessionId === piSessionId) link = piSessionLink;
+      } finally {
+        await updateReporter(link, extensionContext);
       }
     });
   });
 
   for (const eventName of ["before_agent_start", "agent_start", "session_before_compact"] as const) {
-    extensionAPI.on(eventName, (_event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
+    extensionAPI.on(eventName, (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
       if (uiPromptActive) return;
 
-      await signalTreeTYActivity(extensionAPI, piSessionId, "busy");
+      await reportPiEvent(extensionAPI, reporter, "busy");
     }));
   }
 
-  extensionAPI.on("agent_settled", (_event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
+  extensionAPI.on("agent_settled", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
     // Older Pi releases allow an earlier settled handler to start another run.
     if (!extensionContext.isIdle()) return;
 
-    await signalTreeTYActivity(extensionAPI, piSessionId, "idle", "set");
+    await reportPiEvent(extensionAPI, reporter, "complete");
   }));
 
   for (const eventName of ["session_compact", "session_compact_failed"] as const) {
-    extensionAPI.on(eventName, (event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
+    extensionAPI.on(eventName, (event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
       // Automatic compaction belongs to the run and must wait for agent_settled.
       if (!getValueIsRecord(event) || event["reason"] !== "manual") return;
 
@@ -276,30 +344,32 @@ export default function registerTreeTYExtension(
       if (eventName === "session_compact_failed" && !extensionContext.isIdle()) return;
 
       // Pi emits manual success before ctx.isIdle() becomes true.
-      const attention = eventName === "session_compact" ? "set" : undefined;
-
-      await signalTreeTYActivity(extensionAPI, piSessionId, "idle", attention);
+      await reportPiEvent(extensionAPI, reporter, eventName === "session_compact" ? "complete" : "idle");
     }));
   }
 
-  extensionAPI.on("ui_prompt_start", (_event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
+  extensionAPI.on("ui_prompt_start", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
+    if (reporter.kind !== "activity") return;
+
     uiPromptActive = true;
-    await signalTreeTYActivity(extensionAPI, piSessionId, "idle");
+    await reportPiEvent(extensionAPI, reporter, "idle");
   }));
 
-  extensionAPI.on("ui_prompt_end", (_event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
+  extensionAPI.on("ui_prompt_end", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
+    if (reporter.kind !== "activity") return;
+
     uiPromptActive = false;
 
     if (extensionContext.isIdle()) return;
 
-    await signalTreeTYActivity(extensionAPI, piSessionId, "busy");
+    await reportPiEvent(extensionAPI, reporter, "busy");
   }));
 
-  extensionAPI.on("session_shutdown", (_event, extensionContext) => runLinkedOperation(extensionContext, async (piSessionId) => {
-    linkedPiSessionId = undefined;
-    uiPromptActive = false;
-    await signalTreeTYActivity(extensionAPI, piSessionId, "unregister");
-  }));
+  extensionAPI.on("session_shutdown", (_event, extensionContext) => {
+    const piSessionId = extensionContext.sessionManager.getSessionId();
+
+    return runSerializedOperation(() => unregisterReporter(piSessionId));
+  });
 }
 
 export function assertTreeTYEnvironment(
@@ -311,79 +381,105 @@ export function assertTreeTYEnvironment(
   throw new Error(`${commandName} must run inside a TreeTY terminal.`);
 }
 
-export function getSessionIsLinked(
-  piSessionId: string,
-  treeTYNodeMetadataContent: string | undefined,
-): boolean {
-  if (!treeTYNodeMetadataContent) return false;
+function parseLinkArguments(commandArguments: string): PiLinkFeature[] {
+  const argumentsContent = commandArguments.trim();
+
+  if (!argumentsContent) return [...piLinkFeatures];
+
+  const featuresMatch = /^--features(?:=|\s+)(.+)$/.exec(argumentsContent);
+
+  if (!featuresMatch) throw new Error("Usage: /treety-link [--features resume,activity,attention]");
+
+  return parsePiLinkFeatures(featuresMatch[1]!.split(",").map((feature) => feature.trim()));
+}
+
+function parsePiLinkFeatures(value: unknown): PiLinkFeature[] {
+  if (value === undefined) return [...piLinkFeatures];
+
+  if (Array.isArray(value) && value.length > 0) {
+    const features = piLinkFeatures.filter((feature) => value.includes(feature));
+
+    if (features.length === value.length) return features;
+  }
+
+  throw new Error("Choose one or more features from resume, activity, and attention, each at most once.");
+}
+
+function getPiSessionLink(metadata: unknown): PiSessionLink | undefined {
+  const integrations = getValueIsRecord(metadata) ? metadata.integrations : undefined;
+  const piIntegration = getValueIsRecord(integrations) ? integrations.pi : undefined;
+
+  if (!getValueIsRecord(piIntegration) || typeof piIntegration.sessionId !== "string" || !piIntegration.sessionId) {
+    return undefined;
+  }
 
   try {
-    const treeTYNodeMetadata = JSON.parse(treeTYNodeMetadataContent) as unknown;
-
-    if (!getValueIsRecord(treeTYNodeMetadata)) return false;
-
-    const integrations = treeTYNodeMetadata["integrations"];
-
-    if (!getValueIsRecord(integrations)) return false;
-
-    const piIntegration = integrations["pi"];
-
-    if (!getValueIsRecord(piIntegration)) return false;
-
-    return piIntegration["sessionId"] === piSessionId;
+    return { sessionId: piIntegration.sessionId, features: parsePiLinkFeatures(piIntegration.features) };
   } catch {
-    return false;
+    // Invalid feature lists grant neither reporting nor ownership of a startup command.
+    return undefined;
   }
 }
 
-async function unlinkPiSession(
+async function updatePiSessionLink(
   extensionAPI: PiExtensionAPI,
   piSessionId: string,
-): Promise<PiSessionUnlinkResult> {
+  setup?: { features: PiLinkFeature[]; cwd: string },
+): Promise<PiLinkUpdate> {
   const treeTYNodeResult = await runTreeTYCommand(extensionAPI, ["show"]);
-  const treeTYNode = JSON.parse(treeTYNodeResult.stdout) as unknown;
+  const treeTYNode: unknown = JSON.parse(treeTYNodeResult.stdout);
 
-  if (!getValueIsRecord(treeTYNode) || treeTYNode["kind"] !== "terminal") {
-    throw new Error("Unlinking requires a TreeTY terminal leaf.");
+  if (!getValueIsRecord(treeTYNode) || treeTYNode.kind !== "terminal") {
+    throw new Error("Linking and unlinking require a TreeTY terminal leaf.");
   }
 
-  const metadata = treeTYNode["metadata"];
-  const integrations = getValueIsRecord(metadata) ? metadata["integrations"] : undefined;
-  const piIntegration = getValueIsRecord(integrations) ? integrations["pi"] : undefined;
-  const linkedSessionId = getValueIsRecord(piIntegration) ? piIntegration["sessionId"] : undefined;
+  const metadata = treeTYNode.metadata === undefined ? {} : treeTYNode.metadata;
+  const integrations = getValueIsRecord(metadata) && metadata.integrations !== undefined ? metadata.integrations : {};
+  const piIntegration = getValueIsRecord(integrations) && integrations.pi !== undefined ? integrations.pi : {};
+  const command = treeTYNode.command;
 
-  if (linkedSessionId !== undefined && linkedSessionId !== piSessionId) {
+  if (!getValueIsRecord(metadata) || !getValueIsRecord(integrations) || !getValueIsRecord(piIntegration)) {
+    if (!setup) return { changed: false, preservedCommand: command !== undefined };
+
+    throw new Error("Linking requires objects at metadata, metadata.integrations, and metadata.integrations.pi.");
+  }
+
+  if (!setup && piIntegration.sessionId === undefined) {
+    return { changed: false, preservedCommand: command !== undefined };
+  }
+
+  if (!setup && piIntegration.sessionId !== piSessionId) {
     throw new Error("This terminal is linked to a different Pi session. Resume that session to unlink it.");
   }
 
-  const command = treeTYNode["command"];
-  const commandArguments = getValueIsRecord(command) ? command["args"] : undefined;
-  const hasMatchingResumeCommand = getValueIsRecord(command) &&
-    command["executable"] === "pi" &&
-    Array.isArray(commandArguments) &&
-    commandArguments.length === 2 &&
-    commandArguments[0] === "--session" &&
-    commandArguments[1] === piSessionId;
-  const hasMatchingMetadata = linkedSessionId === piSessionId;
-  const preservedCommand = command !== undefined && !hasMatchingResumeCommand;
+  const previousLink = getPiSessionLink(metadata);
+  const ownsResumeCommand = previousLink?.features.includes("resume") &&
+    getValueIsRecord(command) && command.executable === "pi" &&
+    Array.isArray(command.args) && command.args.length === 2 &&
+    command.args[0] === "--session" && command.args[1] === previousLink.sessionId;
 
-  if (!hasMatchingMetadata && !hasMatchingResumeCommand) {
-    return { changed: false, preservedCommand };
+  if (setup) {
+    piIntegration.sessionId = piSessionId;
+    piIntegration.features = setup.features;
+    integrations.pi = piIntegration;
+    metadata.integrations = integrations;
+  } else {
+    delete piIntegration.sessionId;
+    delete piIntegration.features;
   }
 
-  // Guard the entire read-modify-write so another setup or edit cannot be erased.
-  const configureArguments = ["configure", "--if-node", treeTYNodeResult.stdout];
+  // Change the metadata and optional launch settings together against the same snapshot.
+  const configureArguments = ["configure", "--if-node", treeTYNodeResult.stdout, "--metadata", JSON.stringify(metadata)];
 
-  if (hasMatchingMetadata && getValueIsRecord(piIntegration)) {
-    delete piIntegration["sessionId"];
-    configureArguments.push("--metadata", JSON.stringify(metadata));
+  if (setup?.features.includes("resume")) {
+    configureArguments.push("--cwd", setup.cwd, "--", "pi", "--session", piSessionId);
+  } else if (!setup && ownsResumeCommand) {
+    configureArguments.push("--clear-command");
   }
-
-  if (hasMatchingResumeCommand) configureArguments.push("--clear-command");
 
   await runTreeTYCommand(extensionAPI, configureArguments);
 
-  return { changed: true, preservedCommand };
+  return { changed: true, preservedCommand: command !== undefined && !ownsResumeCommand };
 }
 
 function getEnvironmentIsTreeTY(environment: NodeJS.ProcessEnv): boolean {
@@ -394,24 +490,45 @@ function getEnvironmentIsTreeTY(environment: NodeJS.ProcessEnv): boolean {
   );
 }
 
-async function signalTreeTYActivity(
+function getPiReporter(link: PiSessionLink | undefined): PiReporter | undefined {
+  if (!link) return undefined;
+
+  const attention = link.features.includes("attention");
+
+  if (link.features.includes("activity")) return { kind: "activity", sessionId: link.sessionId, attention };
+  if (attention) return { kind: "attention", sessionId: link.sessionId };
+
+  return undefined;
+}
+
+async function reportPiEvent(
   extensionAPI: PiExtensionAPI,
-  piSessionId: string,
-  action: "register" | "busy" | "idle" | "unregister",
-  attention?: "set",
+  reporter: PiReporter,
+  event: PiReport,
 ): Promise<void> {
-  const activityArguments = [
-    "activity",
-    action,
+  const reporterArguments = [
     "--reporter",
-    piSessionId,
+    reporter.sessionId,
     "--pid",
     String(process.pid),
     "--metadata-path",
     piSessionMetadataPath,
   ];
 
-  if (attention) activityArguments.push("--attention", attention);
+  if (reporter.kind === "attention") {
+    if (event === "idle") return;
+
+    const action = event === "busy" ? "clear" : event === "complete" ? "set" : event;
+
+    await runTreeTYCommand(extensionAPI, ["attention", "report", action, ...reporterArguments]);
+
+    return;
+  }
+
+  const activityArguments = ["activity", event === "complete" ? "idle" : event, ...reporterArguments];
+
+  if (event === "busy" && !reporter.attention) activityArguments.push("--attention", "preserve");
+  if (event === "complete" && reporter.attention) activityArguments.push("--attention", "set");
 
   await runTreeTYCommand(extensionAPI, activityArguments);
 }

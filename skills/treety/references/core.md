@@ -103,4 +103,6 @@ Use `setTreeNodeAttention` with a terminal or group ID to mark or clear attentio
 
 Use `registerTreeNodeSession` and `clearTreeNodeSession` to register and retire host runtime sessions. Use `setTreeNodeActivity` for explicit `register`, `busy`, `idle`, and `unregister` operations. The generic metadata pointer guard can require that the reporter ID still matches current integration metadata. Busy clears attention atomically, and idle can set attention atomically. Activity writes must preserve independent attention. Read through `getTreeNodeActivity` with the exact runtime session ID, rather than treating persisted activity as authoritative without its session and metadata guards.
 
+Pass `preserveAttention: true` on each busy report to leave existing marks alone. Use `reportTreeNodeAttention` with `register`, `set`, `clear`, and `unregister` to manage attention independently of activity. Each registration has its own process and metadata guards within the host session.
+
 Do not infer attention from the presence of a `state.nodes` entry. Check `needsAttention`. Runtime sessions can exist without attention. Multiple sessions under one node support independent native terminals across windows.
