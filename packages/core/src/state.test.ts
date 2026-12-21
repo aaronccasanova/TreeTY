@@ -203,6 +203,84 @@ test.test("mutates attention idempotently and prunes stale nodes", async () => {
   }
 });
 
+test.test("group attention updates only current descendant terminals and preserves their activity", async (testContext) => {
+  const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-group-attention-"));
+  const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");
+
+  testContext.after(() => fs.rm(temporaryDirPath, { recursive: true, force: true }));
+
+  await writeTreeConfigFile(treeConfigFilePath, {
+    version: 1,
+    tree: [
+      {
+        kind: "group", id: "group", name: "Group",
+        children: [
+          { kind: "terminal", id: "build", name: "Build" },
+          {
+            kind: "group", id: "nested", name: "Nested",
+            children: [{ kind: "terminal", id: "__proto__", name: "Preview" }],
+          },
+          { kind: "group", id: "empty", name: "Empty", children: [] },
+        ],
+      },
+      { kind: "terminal", id: "other", name: "Other" },
+    ],
+  });
+
+  const reporter = { sessionId: "host", reporterId: "reporter", processId: 123 };
+
+  await registerTreeNodeSession(treeConfigFilePath, "build", reporter.sessionId);
+  await setTreeNodeActivity(treeConfigFilePath, "build", { ...reporter, action: "register" });
+  await setTreeNodeActivity(treeConfigFilePath, "build", { ...reporter, action: "busy" });
+  await setTreeNodeAttention(treeConfigFilePath, "other", true);
+
+  const initialTreeState = await loadTreeStateFile(treeConfigFilePath);
+
+  await setTreeNodeAttention(treeConfigFilePath, "build", true);
+
+  const markedTreeState = await setTreeNodeAttention(treeConfigFilePath, "group", true);
+
+  assert.deepEqual(markedTreeState.nodes, {
+    build: { ...initialTreeState.nodes.build, needsAttention: true },
+    ["__proto__"]: { needsAttention: true },
+    other: { needsAttention: true },
+  });
+
+  const treeStateFilePath = getTreeStateFilePath(treeConfigFilePath);
+  const markedFileStat = await fs.stat(treeStateFilePath);
+
+  await setTreeNodeAttention(treeConfigFilePath, "group", true);
+  await setTreeNodeAttention(treeConfigFilePath, "empty", false);
+
+  assert.equal((await fs.stat(treeStateFilePath)).ino, markedFileStat.ino);
+
+  await setTreeNodeAttention(treeConfigFilePath, "group", false);
+
+  assert.deepEqual(await loadTreeStateFile(treeConfigFilePath), initialTreeState);
+});
+
+test.test("stale terminal and session targets cannot change group attention", async (testContext) => {
+  const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-attention-target-"));
+  const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");
+
+  testContext.after(() => fs.rm(temporaryDirPath, { recursive: true, force: true }));
+
+  const treeConfigWithGroup = addTreeGroup(createEmptyTreeConfig(), { id: "group", name: "Group" });
+  const treeConfig = addTreeTerminal(treeConfigWithGroup, { id: "shell", name: "Shell", parentId: "group" });
+
+  await writeTreeConfigFile(treeConfigFilePath, treeConfig);
+  await registerTreeNodeSession(treeConfigFilePath, "shell", "session");
+
+  const initialTreeState = await loadTreeStateFile(treeConfigFilePath);
+
+  await assert.rejects(setTreeNodeAttention(treeConfigFilePath, { id: "group", kind: "terminal" }, true), /no longer a terminal/);
+  await assert.rejects(setTreeNodeAttention(treeConfigFilePath, { id: "shell", kind: "group" }, true), /no longer a group/);
+  await assert.rejects(setTreeNodeAttention(treeConfigFilePath, "group", true, "session"), /requires a terminal/);
+  await assert.rejects(setTreeNodeAttention(treeConfigFilePath, "missing", true), /does not exist/);
+
+  assert.deepEqual(await loadTreeStateFile(treeConfigFilePath), initialTreeState);
+});
+
 test.test("preserves attention through activity registration and host session changes", async () => {
   const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-activity-"));
   const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");

@@ -158,7 +158,7 @@ An interactive leaf without `shell` uses the user's default VS Code terminal pro
 
 TreeTY marks sessions as stopped, starting, idle, running, or failed. After an extension-host restart, the adapter recovers identifiable persisted sessions and pauses automatic replacement when a saved session remains unresolved.
 
-Attention is a separate durable boolean. A terminal that needs attention receives a small `!` decoration with the tooltip `Needs attention`; ancestor groups receive the same decoration while descendants need attention. Opening or revealing the terminal clears it without changing the lifecycle icon or status description.
+Use **Mark attention** or **Clear attention** from the gear or right-click menu. A group action updates every terminal under it, including nested terminals. Both actions appear when some terminals are marked and others are clear. A terminal's `!` decoration propagates to its ancestors while it needs attention. Opening or revealing a terminal clears its own mark.
 
 ## Use terminal links
 

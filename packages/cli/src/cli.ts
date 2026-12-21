@@ -23,7 +23,7 @@ import {
   treeTYNodeIdEnvironmentName,
   treeTYSessionIdEnvironmentName,
   treeTYSessionUriEnvironmentName,
-  setTreeNodeAttention,
+  setTreeNodeAttentionWithResult,
   setTreeNodeActivity,
   setTreeNodeMetadataPath,
   updateTreeNode,
@@ -623,15 +623,27 @@ async function runAttentionCommand(
 
   const nodeId = getTargetNodeId(context, explicitNodeId);
 
-  const treeState = await setTreeNodeAttention(
+  const needsAttention = attentionCommandName === "set";
+  const hasExplicitTarget = explicitNodeId !== undefined ||
+    getOptionValue(context.parsedCommandArguments, "--node") !== undefined;
+  const attentionResult = await setTreeNodeAttentionWithResult(
     context.treeConfigFilePath,
-    nodeId,
-    attentionCommandName === "set",
+    hasExplicitTarget ? nodeId : { id: nodeId, kind: "terminal" },
+    needsAttention,
   );
-  writeMutationOutput(context, `${attentionCommandName === "set" ? "Set" : "Cleared"} attention for ${nodeId} in ${context.treeConfigFilePath}`, {
-    nodeId,
-    state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
-  });
+
+  const receipt = attentionResult.groupTerminalNodeIds
+    ? { nodeId, terminalNodeIds: attentionResult.groupTerminalNodeIds, needsAttention }
+    : {
+        nodeId,
+        state: Object.hasOwn(attentionResult.treeState.nodes, nodeId) ? attentionResult.treeState.nodes[nodeId] : {},
+      };
+
+  writeMutationOutput(
+    context,
+    `${needsAttention ? "Set" : "Cleared"} attention for ${nodeId} in ${context.treeConfigFilePath}`,
+    receipt,
+  );
 
   return 0;
 }

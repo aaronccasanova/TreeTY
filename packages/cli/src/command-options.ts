@@ -153,6 +153,7 @@ const commandDefinitions: Record<string, CommandDefinition> = {
   },
   attention: {
     usage: ["attention <set|clear> [node-id] [--node <node-id>] [--json]"],
+    notes: "Pass a group ID to update every terminal in the group, including nested groups.",
     optionNames: ["--config", "--global", "--node", "--json"],
   },
   uri: {

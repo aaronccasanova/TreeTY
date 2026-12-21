@@ -1,4 +1,5 @@
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as module from "node:module";
 import * as path from "node:path";
 import * as nodeTest from "node:test";
@@ -193,7 +194,40 @@ nodeTest.test("attention moves invalidate only changed ancestor URIs and deletio
   fixture.treeProvider.dispose();
 });
 
-nodeTest.test("attention changes refresh current terminal entries without refreshing groups", () => {
+nodeTest.test("right-click actions follow the attention state of terminals and nested groups", () => {
+  const fixture = createTreeProviderFixture();
+  const manifest = JSON.parse(fs.readFileSync(path.join(testDirPath, "../package.json"), "utf8"));
+  const attentionMenus = manifest.contributes.menus["view/item/context"].filter(
+    (menu) => menu.command.endsWith("Attention"),
+  );
+  const marked = createTerminal("marked", true);
+  const clear = createTerminal("clear");
+  const empty = createGroup("empty");
+
+  for (const [treeNode, expectedCommands] of [
+    [clear, ["treety.markTerminalAttention"]],
+    [marked, ["treety.clearTerminalAttention"]],
+    [createGroup("parent", [empty]), []],
+    [createGroup("parent", [empty, createGroup("inner", [clear])]), ["treety.markGroupAttention"]],
+    [createGroup("parent", [createGroup("inner", [marked]), empty]), ["treety.clearGroupAttention"]],
+    [createGroup("parent", [createGroup("inner", [marked, clear])]), ["treety.markGroupAttention", "treety.clearGroupAttention"]],
+  ]) {
+    const treeItem = fixture.treeProvider.getTreeItem({ ...fixture.nodeTreeEntry, treeNode });
+    const commands = attentionMenus.filter((menu) => {
+      const pattern = menu.when.match(/^view == treety\.terminals && viewItem =~ \/(.+)\/$/);
+
+      assert.ok(pattern);
+
+      return new RegExp(pattern[1]).test(treeItem.contextValue);
+    }).map((menu) => menu.command);
+
+    assert.deepEqual(commands, expectedCommands);
+  }
+
+  fixture.treeProvider.dispose();
+});
+
+nodeTest.test("attention changes refresh current terminal entries and groups whose actions change", () => {
   const fixture = createTreeProviderFixture();
   const workspaceModel = fixture.nodeTreeEntry.workspaceModel;
   workspaceModel.resolvedTreeConfig.tree = [createGroup("alpha", [createTerminal("alert")])];
@@ -208,9 +242,39 @@ nodeTest.test("attention changes refresh current terminal entries without refres
   workspaceModel.resolvedTreeConfig.tree = [createGroup("alpha", [createTerminal("alert", true)])];
   fixture.emitWorkspaceModelChange({ kind: "attention", workspaceId: "workspace", nodeIds: ["alpha", "alert"] });
 
-  assert.deepEqual(treeChanges, [alert]);
+  assert.deepEqual(treeChanges, [alpha, alert]);
+  assert.equal(fixture.treeProvider.getTreeItem(alpha).contextValue, "treetyGroup.needsAttention");
   assert.equal(alert.treeNode.needsAttention, true);
   assert.deepEqual(decorationChanges, [["/workspace/alpha", "/workspace/alert"]]);
+  fixture.treeProvider.dispose();
+});
+
+nodeTest.test("nested changes refresh ancestor menus only when available actions change", () => {
+  const fixture = createTreeProviderFixture();
+  const workspaceModel = fixture.nodeTreeEntry.workspaceModel;
+  const marked = createTerminal("marked", true);
+  const clear = createTerminal("clear");
+
+  workspaceModel.resolvedTreeConfig.tree = [createGroup("alpha", [marked, createGroup("inner")])];
+  fixture.emitWorkspaceModelChange({ kind: "workspace" });
+
+  const alpha = fixture.treeProvider.getChildren(fixture.treeProvider.getChildren()[0])[0];
+  const inner = fixture.treeProvider.getChildren(alpha)[1];
+  const treeChanges = [];
+
+  fixture.treeProvider.onDidChangeTreeData(change => treeChanges.push(change));
+  workspaceModel.resolvedTreeConfig.tree = [createGroup("alpha", [marked, createGroup("inner", [clear, createTerminal("other")])])];
+  fixture.emitWorkspaceModelChange({ kind: "configuration", workspaceId: "workspace", parentIds: ["inner"], nodeIds: [] });
+
+  assert.deepEqual(treeChanges, [alpha, inner]);
+  assert.equal(fixture.treeProvider.getTreeItem(alpha).contextValue, "treetyGroup.mixedAttention");
+
+  treeChanges.length = 0;
+  workspaceModel.resolvedTreeConfig.tree = [createGroup("alpha", [marked, createGroup("inner", [clear, createTerminal("other", true)])])];
+  fixture.emitWorkspaceModelChange({ kind: "attention", workspaceId: "workspace", nodeIds: ["other", "inner", "alpha"] });
+
+  assert.deepEqual(treeChanges, [inner]);
+  assert.equal(fixture.treeProvider.getTreeItem(inner).contextValue, "treetyGroup.mixedAttention");
   fixture.treeProvider.dispose();
 });
 

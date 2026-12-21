@@ -250,6 +250,69 @@ test.test("attention and activity JSON receipts contain the returned node state"
   assert.deepEqual(cliFixture.errors, []);
 });
 
+test.test("attention accepts group IDs and reports the targeted terminals", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+
+  for (const commandArguments of [
+    ["init"],
+    ["add", "group", "Services", "--id", "services"],
+    ["add", "group", "Nested", "--id", "nested", "--parent", "services"],
+    ["add", "terminal", "Build", "--id", "build", "--parent", "services"],
+    ["add", "terminal", "Preview", "--id", "preview", "--parent", "nested"],
+    ["add", "terminal", "Shell", "--id", "shell"],
+    ["attention", "set"],
+  ]) {
+    assert.equal(await runCli(commandArguments, cliFixture.runCliOptions), 0);
+  }
+
+  for (const action of ["set", "clear"]) {
+    const target = action === "set" ? ["services"] : ["--node", "services"];
+
+    assert.equal(await runCli(["attention", action, ...target, "--json"], cliFixture.runCliOptions), 0);
+    assert.deepEqual(JSON.parse(cliFixture.messages.at(-1) ?? ""), {
+      configFilePath: cliFixture.treeConfigFilePath,
+      nodeId: "services",
+      terminalNodeIds: ["preview", "build"],
+      needsAttention: action === "set",
+    });
+
+    const treeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+    assert.deepEqual(treeState.nodes, {
+      shell: { needsAttention: true },
+      ...(action === "set" ? { build: { needsAttention: true }, preview: { needsAttention: true } } : {}),
+    });
+  }
+
+  assert.deepEqual(cliFixture.errors, []);
+});
+
+test.test("only an explicit group target can update descendants", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["add", "group", "Services", "--id", "shell"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["attention", "set", "shell", "--json"], cliFixture.runCliOptions), 0);
+  assert.deepEqual(JSON.parse(cliFixture.messages.at(-1) ?? ""), {
+    configFilePath: cliFixture.treeConfigFilePath,
+    nodeId: "shell",
+    terminalNodeIds: [],
+    needsAttention: true,
+  });
+
+  assert.equal(await runCli([
+    "add", "terminal", "Preview", "--id", "preview", "--parent", "shell",
+  ], cliFixture.runCliOptions), 0);
+  assert.deepEqual((await loadTreeStateFile(cliFixture.treeConfigFilePath)).nodes, {});
+
+  assert.equal(await runCli(["attention", "set", "preview"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["attention", "clear"], cliFixture.runCliOptions), 1);
+  assert.match(cliFixture.errors.at(-1) ?? "", /no longer a terminal/);
+  assert.deepEqual((await loadTreeStateFile(cliFixture.treeConfigFilePath)).nodes, {
+    preview: { needsAttention: true },
+  });
+});
+
 test.test("concurrent mutation receipts retain their own node snapshots", async (testContext) => {
   const cliFixture = await createCliFixture(testContext);
 

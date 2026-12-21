@@ -224,6 +224,16 @@ export async function activate(
         treeTYController.setTerminalAttention(nodeTreeEntry, false),
     ),
     registerNodeCommand(
+      "treety.markGroupAttention",
+      (nodeTreeEntry: NodeTreeEntry) =>
+        treeTYController.setGroupAttention(nodeTreeEntry, true),
+    ),
+    registerNodeCommand(
+      "treety.clearGroupAttention",
+      (nodeTreeEntry: NodeTreeEntry) =>
+        treeTYController.setGroupAttention(nodeTreeEntry, false),
+    ),
+    registerNodeCommand(
       "treety.addDirectoryToWorkspace",
       (nodeTreeEntry: NodeTreeEntry) =>
         treeTYController.addNodeDirectoryToWorkspace(nodeTreeEntry),
