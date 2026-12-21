@@ -1,4 +1,5 @@
 import * as assert from "node:assert/strict";
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as module from "node:module";
 import * as os from "node:os";
@@ -285,6 +286,58 @@ nodeTest.test("the actions gear marks and clears a whole group without opening t
   await chooseAction("logs", [mark]);
   assert.deepEqual(fixture.workspaceModel.treeState.nodes, {});
   assert.deepEqual(fixture.calls, ["refresh", "refresh", "refresh", "refresh"]);
+});
+
+nodeTest.test("opening a running terminal clears its group mark before the state watcher refreshes", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [{
+      kind: "group", id: "group", name: "Services",
+      children: [
+        { kind: "terminal", id: "logs", name: "Logs" },
+        { kind: "terminal", id: "shell", name: "Shell" },
+      ],
+    }],
+  });
+  const terminalTreeEntry = await fixture.controller.resolveCommandNodeEntry("logs");
+
+  await fixture.workspaceModel.treeTYEngine.ensureTerminalSession("logs");
+
+  // The CLI has finished writing, but the controller still sees two unmarked terminals.
+  childProcess.execFileSync(process.execPath, [
+    path.join(testDirPath, "../dist/cli.js"),
+    "attention", "set", "group", "--config", fixture.configFilePath,
+  ]);
+  assert.deepEqual(fixture.workspaceModel.treeState.nodes, {});
+  assert.deepEqual((await core.loadTreeStateFile(fixture.configFilePath)).nodes, {
+    logs: { needsAttention: true },
+    shell: { needsAttention: true },
+  });
+
+  assert.equal(await fixture.controller.openTerminal(terminalTreeEntry), true);
+  await fixture.controller.reconcileWorkspace(fixture.workspaceModel.stateFileUri, "state");
+
+  const treeState = await core.loadTreeStateFile(fixture.configFilePath);
+
+  assert.deepEqual(treeState.nodes, { shell: { needsAttention: true } });
+  assert.deepEqual(fixture.workspaceModel.treeState, treeState);
+  assert.deepEqual(fixture.calls.filter((call) => call !== "refresh"), ["launch", "focus"]);
+});
+
+nodeTest.test("opening an unmarked running terminal does not require a configuration write or reload", async (testContext) => {
+  const fixture = await createFixture(testContext, {
+    version: 1,
+    tree: [{ kind: "terminal", id: "logs", name: "Logs" }],
+  });
+  const terminalTreeEntry = await fixture.controller.resolveCommandNodeEntry("logs");
+
+  await fixture.workspaceModel.treeTYEngine.ensureTerminalSession("logs");
+
+  // A configuration edit in progress must not prevent revealing an existing session.
+  await fs.writeFile(fixture.configFilePath, "{");
+
+  assert.equal(await fixture.controller.openTerminal(terminalTreeEntry), true);
+  assert.deepEqual(fixture.calls, ["launch", "focus"]);
 });
 
 nodeTest.test("a terminal action picked after a refresh cannot mark a replacement group", async (testContext) => {

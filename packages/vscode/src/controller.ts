@@ -832,13 +832,19 @@ export class TreeTYController implements WorkspaceModelSource, vscode.Disposable
   ): Promise<void> {
     if (nodeTreeEntry.treeNode.kind !== "terminal") return;
 
-    const terminalNeedsAttention = Boolean(
-      nodeTreeEntry.workspaceModel.treeState.nodes[nodeTreeEntry.treeNode.id]?.needsAttention,
+    const attentionTarget = { ...nodeTreeEntry };
+    const cachedNeedsAttention = Boolean(
+      attentionTarget.workspaceModel.treeState.nodes[attentionTarget.treeNode.id]?.needsAttention,
     );
 
-    if (terminalNeedsAttention === needsAttention) return;
+    // An external write can finish before the state watcher updates this window.
+    if (cachedNeedsAttention === needsAttention) {
+      const treeState = await loadTreeStateFile(attentionTarget.workspaceModel.configFileUri.fsPath);
 
-    await this.writeNodeAttention(nodeTreeEntry, needsAttention);
+      if (Boolean(treeState.nodes[attentionTarget.treeNode.id]?.needsAttention) === needsAttention) return;
+    }
+
+    await this.writeNodeAttention(attentionTarget, needsAttention);
   }
 
   public async setGroupAttention(
