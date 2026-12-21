@@ -298,6 +298,78 @@ test.test("preserves attention through activity registration and host session ch
   }
 });
 
+test.test("reporter signals persist across updates and reset on registration", async (testContext) => {
+  const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-signals-"));
+  const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");
+  const treeConfig = addTreeTerminal(createEmptyTreeConfig(), {
+    id: "shell", name: "Shell", metadata: { reporter: "build" },
+  });
+  const reporter = { sessionId: "host", reporterId: "build", processId: 123 };
+
+  testContext.after(() => fs.rm(temporaryDirPath, { recursive: true, force: true }));
+
+  await writeTreeConfigFile(treeConfigFilePath, treeConfig);
+  await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
+  await setTreeNodeAttention(treeConfigFilePath, "shell", true);
+  await setTreeNodeActivity(treeConfigFilePath, "shell", {
+    ...reporter, action: "register", signals: "activity", metadataPath: "/reporter",
+  });
+
+  for (const action of ["busy", "idle"] as const) {
+    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action });
+
+    const treeState = await loadTreeStateFile(treeConfigFilePath);
+
+    assert.equal(treeState.nodes.shell?.needsAttention, true);
+    assert.deepEqual(getTreeNodeActivity(treeConfig.tree[0]!, treeState.nodes.shell), {
+      ...reporter, state: action, signals: "activity", metadataPath: "/reporter",
+    });
+  }
+
+  const activityOnlyState = await loadTreeStateFile(treeConfigFilePath);
+
+  await assert.rejects(setTreeNodeActivity(treeConfigFilePath, "shell", {
+    ...reporter, action: "idle", needsAttention: false,
+  }), /activity-only/);
+  await assert.rejects(setTreeNodeActivity(treeConfigFilePath, "shell", {
+    ...reporter, action: "busy", signals: "attention",
+  }), /Only register/);
+  assert.deepEqual(await loadTreeStateFile(treeConfigFilePath), activityOnlyState);
+
+  await setTreeNodeActivity(treeConfigFilePath, "shell", {
+    ...reporter, action: "register", signals: "attention", metadataPath: "/reporter",
+  });
+
+  for (const action of ["busy", "idle"] as const) {
+    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action });
+
+    const treeState = await loadTreeStateFile(treeConfigFilePath);
+
+    assert.equal(treeState.nodes.shell?.needsAttention, undefined);
+    assert.deepEqual(getTreeNodeActivity(treeConfig.tree[0]!, treeState.nodes.shell), {
+      ...reporter, state: "unknown", signals: "attention", metadataPath: "/reporter",
+    });
+  }
+
+  await assert.rejects(setTreeNodeActivity(treeConfigFilePath, "shell", {
+    ...reporter, processId: 456, action: "idle", needsAttention: true,
+  }), /no longer registered/);
+  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "idle", needsAttention: true });
+
+  const completedTreeState = await loadTreeStateFile(treeConfigFilePath);
+
+  assert.equal(completedTreeState.nodes.shell?.needsAttention, true);
+  assert.equal(getTreeNodeActivity(treeConfig.tree[0]!, completedTreeState.nodes.shell)?.state, "unknown");
+
+  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
+  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "busy" });
+
+  const defaultTreeState = await loadTreeStateFile(treeConfigFilePath);
+
+  assert.equal(defaultTreeState.nodes.shell?.needsAttention, undefined);
+  assert.deepEqual(getTreeNodeActivity(treeConfig.tree[0]!, defaultTreeState.nodes.shell), { ...reporter, state: "busy" });
+});
+
 test.test("rejects stale reporter writes and hides changed metadata guards", async () => {
   const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-activity-"));
   const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");
@@ -381,6 +453,10 @@ test.test("rejects malformed activity state and runtime identities", () => {
     { ...activity, processId: 1.5 },
     { ...activity, processId: Number.MAX_SAFE_INTEGER + 1 },
     { ...activity, state: "running" },
+    { ...activity, state: "unknown" },
+    { ...activity, signals: "unsupported" },
+    { ...activity, signals: "attention" },
+    { ...activity, signals: "activity", state: "unknown" },
     { ...activity, metadataPath: "reporter" },
     { ...activity, metadataPath: "/~2" },
   ]) {

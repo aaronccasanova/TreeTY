@@ -29,6 +29,8 @@ interface ExtensionHarnessOptions {
 
 const piSessionId = "pi-session-123";
 const metadataReadCommand = ["treety", "metadata", "get"];
+const allFeatures = ["resume", "activity", "attention"];
+const resumeCommand = { executable: "pi", args: ["--session", piSessionId] };
 
 for (const commandName of ["treety-link", "treety-setup", "treety_link"]) {
   test.test(`${commandName} links session resume without PI_SESSION_ID and signals activity and attention`, async () => {
@@ -37,13 +39,9 @@ for (const commandName of ["treety-link", "treety-setup", "treety_link"]) {
       if (commandName === "treety_link") {
         const toolResult = await extensionHarness.invokeTool(commandName);
 
-        assert.deepEqual(toolResult, {
-          content: [{
-            type: "text",
-            text: "TreeTY will resume this Pi session and show its activity and attention state.",
-          }],
-          details: undefined,
-        });
+        assert.equal(toolResult.content[0]?.type, "text");
+        assert.ok(toolResult.content[0]?.text);
+        assert.equal(toolResult.details, undefined);
       } else {
         await extensionHarness.invokeCommand(commandName);
       }
@@ -51,16 +49,15 @@ for (const commandName of ["treety-link", "treety-setup", "treety_link"]) {
       await extensionHarness.emitEvent("agent_settled");
       await extensionHarness.emitEvent("session_compact");
 
-      assert.deepEqual(extensionHarness.treeTYCommands, [
-        metadataReadCommand,
-        [
-          "treety", "configure", "--cwd", "/workspace/packages/pi",
-          "--", "pi", "--session", piSessionId,
-        ],
-        [
-          "treety", "metadata", "set-path", "/integrations/pi/sessionId",
-          JSON.stringify(piSessionId),
-        ],
+      assert.deepEqual(extensionHarness.node.command, resumeCommand);
+      assert.equal(extensionHarness.node.cwd, "/workspace/packages/pi");
+      assert.deepEqual(extensionHarness.node.metadata, {
+        integrations: { pi: { sessionId: piSessionId, features: allFeatures } },
+      });
+      assert.deepEqual(extensionHarness.treeTYCommands.slice(0, 3).map((command) => command[1]), [
+        "metadata", "show", "configure",
+      ]);
+      assert.deepEqual(extensionHarness.treeTYCommands.slice(3), [
         getActivityCommand("register"),
         getActivityCommand("busy"),
         getActivityCommand("idle", "set"),
@@ -70,6 +67,304 @@ for (const commandName of ["treety-link", "treety-setup", "treety_link"]) {
     });
   });
 }
+
+for (const features of [
+  ["resume"],
+  ["activity"],
+  ["attention"],
+  ["resume", "activity"],
+  ["resume", "attention"],
+  ["activity", "attention"],
+  allFeatures,
+]) {
+  for (const commandName of ["treety-link", "treety_link"]) {
+    test.test(`${commandName} applies only ${features.join(", ")} and restores the selection on reload`, async () => {
+      const customCommand = { executable: "launch", args: ["--custom"] };
+      const node: TreeTYNode = {
+        kind: "terminal", id: "shell", name: "Shell",
+        cwd: "/custom", command: structuredClone(customCommand), restartPolicy: "onOpen",
+        metadata: { owner: "platform", integrations: { pi: { label: "keep" }, other: true } },
+      };
+      const hasResume = features.includes("resume");
+      const hasActivity = features.includes("activity");
+      const hasAttention = features.includes("attention");
+      const expectedActivityCommands: string[][] = [];
+
+      if (hasActivity || hasAttention) {
+        const registration = getActivityCommand("register");
+
+        if (!hasAttention) registration.push("--signals", "activity");
+        if (!hasActivity) registration.push("--signals", "attention");
+
+        expectedActivityCommands.push(
+          registration,
+          getActivityCommand("busy"),
+          getActivityCommand("idle", hasAttention ? "set" : undefined),
+          getActivityCommand("busy"),
+          getActivityCommand("idle", hasAttention ? "set" : undefined),
+        );
+      }
+
+      await withTreeTYExtension({ node }, async (extensionHarness) => {
+        if (commandName === "treety_link") {
+          await extensionHarness.invokeTool(commandName, { features });
+        } else {
+          await extensionHarness.invokeCommand(commandName, `--features ${features.join(",")}`);
+        }
+
+        assert.deepEqual(node.command, hasResume ? resumeCommand : customCommand);
+        assert.equal(node.cwd, hasResume ? "/workspace/packages/pi" : "/custom");
+        assert.equal(node.restartPolicy, "onOpen");
+        assert.deepEqual(node.metadata, {
+          owner: "platform",
+          integrations: { pi: { label: "keep", sessionId: piSessionId, features }, other: true },
+        });
+        assert.equal(extensionHarness.treeTYCommands.filter((command) => command[1] === "configure").length, 1);
+
+        for (const phase of ["link", "reload"]) {
+          if (phase === "reload") {
+            await extensionHarness.emitEvent("session_shutdown", "reload");
+            extensionHarness.treeTYCommands.length = 0;
+            await extensionHarness.emitEvent("session_start", "reload");
+          }
+
+          await extensionHarness.emitEvent("agent_start");
+          await extensionHarness.emitEvent("agent_settled");
+          await extensionHarness.emitEvent("session_before_compact", "manual");
+          await extensionHarness.emitEvent("session_compact", "manual");
+
+          assert.deepEqual(extensionHarness.getActivityCommands(), expectedActivityCommands, phase);
+        }
+
+        await extensionHarness.invokeTool("treety_unlink");
+
+        assert.deepEqual(node.command, hasResume ? undefined : customCommand);
+        assert.deepEqual(node.metadata, { owner: "platform", integrations: { pi: { label: "keep" }, other: true } });
+      });
+    });
+  }
+}
+
+test.test("relinking replaces the feature selection and retires an unused reporter", async () => {
+  const node = createLinkedNode();
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.invokeCommand("treety-setup", "--features activity");
+
+    assert.equal(node.command, undefined);
+    assert.equal(node.cwd, "/workspace/main");
+    assert.deepEqual(extensionHarness.getActivityCommands().at(-1), [
+      ...getActivityCommand("register"), "--signals", "activity",
+    ]);
+
+    await extensionHarness.invokeTool("treety_link", { features: ["resume"] });
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(node.command, resumeCommand);
+    assert.deepEqual(extensionHarness.getActivityCommands().at(-1), getActivityCommand("unregister"));
+
+    await extensionHarness.invokeCommand("treety-link");
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(extensionHarness.getActivityCommands().slice(-2), [
+      getActivityCommand("register"), getActivityCommand("idle", "set"),
+    ]);
+  });
+});
+
+test.test("retrying a resume-only link retires the reporter after a failed unregister", async () => {
+  let failUnregister = true;
+
+  await withTreeTYExtension({
+    node: createLinkedNode(),
+    executeCommand: async (commandArguments) => failUnregister && commandArguments[1] === "unregister"
+      ? { code: 1, stderr: "state locked", stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("agent_start");
+    await assert.rejects(extensionHarness.invokeCommand("treety-link", "--features resume"), /state locked/);
+    await extensionHarness.emitEvent("agent_settled");
+
+    failUnregister = false;
+    await extensionHarness.invokeCommand("treety-link", "--features resume");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("session_shutdown");
+
+    assert.deepEqual(extensionHarness.getActivityCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy"),
+      getActivityCommand("unregister"),
+      getActivityCommand("unregister"),
+    ]);
+  });
+});
+
+test.test("dropping a reporter during a prompt does not suppress later work", async () => {
+  await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.invokeCommand("treety-link", "--features resume");
+    await extensionHarness.emitEvent("ui_prompt_end");
+    await extensionHarness.invokeCommand("treety-link", "--features activity");
+    await extensionHarness.emitEvent("agent_start");
+
+    assert.deepEqual(extensionHarness.getActivityCommands().at(-1), getActivityCommand("busy"));
+  });
+});
+
+test.test("linking a replacement session without resume retires the previous managed command", async () => {
+  const node = createLinkedNode();
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    extensionHarness.setSessionId("replacement");
+    await extensionHarness.invokeCommand("treety-link", "--features activity");
+
+    assert.equal(node.command, undefined);
+    assert.equal(node.cwd, "/workspace/main");
+    assert.deepEqual(node.metadata, {
+      owner: "platform",
+      integrations: {
+        pi: { sessionId: "replacement", features: ["activity"], label: "keep this" },
+        codex: { sessionId: "unrelated-session" },
+      },
+    });
+  });
+});
+
+test.test("attention-only links ignore prompt transitions", async () => {
+  await withTreeTYExtension({}, async (extensionHarness) => {
+    await extensionHarness.invokeCommand("treety-link", "--features attention");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.emitEvent("ui_prompt_end");
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(extensionHarness.getActivityCommands(), [
+      [...getActivityCommand("register"), "--signals", "attention"],
+      getActivityCommand("busy"),
+      getActivityCommand("idle", "set"),
+    ]);
+  });
+});
+
+test.test("repeated unlink preserves a matching startup command owned by an external launcher", async () => {
+  const node = createLinkedNode();
+  node.metadata = { owner: "platform" };
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    await extensionHarness.invokeTool("treety_link", { features: ["activity"] });
+    await extensionHarness.invokeTool("treety_unlink");
+    await extensionHarness.invokeCommand("treety-unlink");
+
+    assert.deepEqual(node.command, resumeCommand);
+    assert.equal(node.cwd, "/workspace/main");
+    assert.deepEqual(node.metadata, { owner: "platform", integrations: { pi: {} } });
+  });
+});
+
+test.test("invalid feature arguments fail before any TreeTY command", async () => {
+  await withTreeTYExtension({}, async (extensionHarness) => {
+    for (const commandArguments of [
+      "activity",
+      "--unknown activity",
+      "--features",
+      "--features missing",
+      "--features activity,",
+      "--features activity,,attention",
+      "--features activity,activity",
+      "--features activity --features attention",
+      "--features activity extra",
+    ]) {
+      await assert.rejects(extensionHarness.invokeCommand("treety-link", commandArguments), commandArguments);
+    }
+
+    assert.deepEqual(extensionHarness.treeTYCommands, []);
+    assert.deepEqual(extensionHarness.notifications, []);
+  });
+});
+
+test.test("linking refuses to overwrite incompatible metadata containers", async () => {
+  const node = createLinkedNode();
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    for (const metadata of [null, "custom", { integrations: [] }, { integrations: { pi: false } }]) {
+      node.metadata = metadata;
+      const originalNode = structuredClone(node);
+
+      await assert.rejects(extensionHarness.invokeCommand("treety-link"));
+      assert.deepEqual(node, originalNode);
+    }
+
+    assert.ok(extensionHarness.treeTYCommands.every((command) => command[1] === "show"));
+  });
+});
+
+test.test("malformed feature metadata never enables a reporter", async () => {
+  const node = createLinkedNode();
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    for (const features of [null, "activity", [], ["unknown"], ["activity", 1], ["activity", "activity"]]) {
+      node.metadata = { integrations: { pi: { sessionId: piSessionId, features } } };
+      await extensionHarness.emitEvent("session_start", "reload");
+      await extensionHarness.emitEvent("agent_start");
+      await extensionHarness.emitEvent("agent_settled");
+    }
+
+    assert.deepEqual(extensionHarness.getActivityCommands(), []);
+  });
+});
+
+test.test("malformed features cannot claim ownership of a matching startup command", async () => {
+  const node = createLinkedNode();
+  node.metadata = { integrations: { pi: { sessionId: piSessionId, features: ["resume", "unknown"] } } };
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    assert.deepEqual(extensionHarness.getActivityCommands(), []);
+
+    await extensionHarness.invokeTool("treety_unlink");
+    assert.deepEqual(node.command, resumeCommand);
+    assert.deepEqual(node.metadata, { integrations: { pi: {} } });
+  });
+});
+
+test.test("a failed metadata read suspends reporting until this session reloads successfully", async () => {
+  const node = createLinkedNode();
+  let failRead = false;
+
+  await withTreeTYExtension({
+    node,
+    executeCommand: async (commandArguments) => failRead && commandArguments[0] === "metadata"
+      ? { code: 1, stderr: "metadata unavailable", stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    assert.deepEqual(extensionHarness.getActivityCommands(), [getActivityCommand("register")]);
+
+    failRead = true;
+    await assert.rejects(extensionHarness.emitEvent("session_start", "reload"), /metadata unavailable/);
+
+    extensionHarness.treeTYCommands.length = 0;
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("agent_settled");
+    assert.deepEqual(extensionHarness.getActivityCommands(), []);
+
+    failRead = false;
+    node.metadata = { integrations: { pi: { sessionId: piSessionId, features: ["activity"] } } };
+    await extensionHarness.emitEvent("session_start", "reload");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(extensionHarness.getActivityCommands(), [
+      [...getActivityCommand("register"), "--signals", "activity"],
+      getActivityCommand("busy"),
+      getActivityCommand("idle"),
+    ]);
+  });
+});
 
 test.test("reads current metadata for startup, reload, and resume", async () => {
   await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
@@ -91,25 +386,36 @@ test.test("reads current metadata for startup, reload, and resume", async () => 
       ]).flat(),
     );
 
+    extensionHarness.treeTYCommands.length = 0;
     extensionHarness.setSessionId("pi-session-replacement");
     await extensionHarness.emitEvent("session_start", "resume");
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), metadataReadCommand);
+    assert.deepEqual(extensionHarness.getActivityCommands(), [getActivityCommand("unregister")]);
+    assert.ok(extensionHarness.treeTYCommands.some((command) => command[1] === "metadata"));
   });
 });
 
-test.test("does not write link metadata when command setup fails", async () => {
-  await withTreeTYExtension({
-    executeCommand: async () => ({ code: 1, stderr: "configuration failed", stdout: "" }),
-  }, async (extensionHarness) => {
-    await assert.rejects(extensionHarness.invokeCommand("treety-link"), /configuration failed/);
+test.test("a rejected configuration leaves the existing link and reporter intact", async () => {
+  const node = createLinkedNode();
+  const originalNode = structuredClone(node);
 
-    assert.deepEqual(extensionHarness.treeTYCommands, [
-      [
-        "treety", "configure", "--cwd", "/workspace/packages/pi",
-        "--", "pi", "--session", piSessionId,
-      ],
+  await withTreeTYExtension({
+    node,
+    executeCommand: async (commandArguments) => commandArguments[0] === "configure"
+      ? { code: 1, stderr: "configuration changed", stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await assert.rejects(
+      extensionHarness.invokeCommand("treety-link", "--features resume"),
+      /configuration changed/,
+    );
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(node, originalNode);
+    assert.deepEqual(extensionHarness.getActivityCommands(), [
+      getActivityCommand("register"), getActivityCommand("idle", "set"),
     ]);
     assert.deepEqual(extensionHarness.notifications, []);
   });
@@ -130,7 +436,6 @@ test.test("unlink removes only the session link and exact resume command once", 
     await extensionHarness.invokeCommand("treety-unlink");
 
     assert.deepEqual(node, expectedNode);
-    assert.equal(extensionHarness.treeTYCommands.length, 3);
     assert.deepEqual(extensionHarness.treeTYCommands[0], ["treety", "show"]);
 
     const configureCommand = extensionHarness.treeTYCommands[1]!;
@@ -179,17 +484,16 @@ for (const command of [
   });
 }
 
-test.test("unlink repairs a resume command left by partial setup", async () => {
+test.test("unlink leaves a matching resume command alone without link metadata", async () => {
   const node = createLinkedNode();
   node.metadata = { owner: "platform" };
 
   await withTreeTYExtension({ node }, async (extensionHarness) => {
     await extensionHarness.invokeCommand("treety-unlink");
 
-    assert.equal(node.command, undefined);
+    assert.deepEqual(node.command, resumeCommand);
     assert.deepEqual(node.metadata, { owner: "platform" });
-    assert.ok(extensionHarness.treeTYCommands[1]!.includes("--clear-command"));
-    assert.ok(!extensionHarness.treeTYCommands[1]!.includes("--metadata"));
+    assert.ok(!extensionHarness.treeTYCommands.some((command) => command[1] === "configure"));
   });
 });
 
@@ -216,7 +520,7 @@ test.test("unlink is harmless when neither session field belongs to this session
     await extensionHarness.invokeCommand("treety-unlink");
 
     assert.deepEqual(node, originalNode);
-    assert.deepEqual(extensionHarness.treeTYCommands, [["treety", "show"], getActivityCommand("unregister")]);
+    assert.ok(!extensionHarness.treeTYCommands.some((command) => command[1] === "configure"));
     assert.equal(extensionHarness.notifications.length, 1);
   });
 });
@@ -510,11 +814,38 @@ test.test("registers only the two requested tools with no session arguments", as
     assert.deepEqual([...extensionHarness.registeredTools.keys()], ["treety_link", "treety_unlink"]);
 
     for (const tool of extensionHarness.registeredTools.values()) {
-      assert.deepEqual(tool.parameters, { type: "object", properties: {}, additionalProperties: false });
+      assert.equal(tool.parameters.type, "object");
+      assert.equal(tool.parameters.additionalProperties, false);
+
+      if (tool.name === "treety_link") {
+        assert.deepEqual(Object.keys(tool.parameters.properties), ["features"]);
+        assert.partialDeepStrictEqual(tool.parameters.properties.features, {
+          type: "array",
+          items: { type: "string", enum: allFeatures },
+          uniqueItems: true,
+          minItems: 1,
+        });
+      } else {
+        assert.deepEqual(tool.parameters.properties, {});
+      }
+
       assert.equal(tool.executionMode, "sequential");
       assert.ok(tool.label);
       assert.ok(tool.description);
     }
+  });
+});
+
+test.test("link tool rejects null features before schema coercion can enable resume", async () => {
+  await withTreeTYExtension({}, async (extensionHarness) => {
+    const linkTool = extensionHarness.registeredTools.get("treety_link");
+
+    assert.ok(linkTool?.prepareArguments);
+    assert.throws(() => linkTool.prepareArguments!({ features: null }));
+    assert.throws(() => linkTool.prepareArguments!({ features: "activity" }));
+    assert.deepEqual(linkTool.prepareArguments({}), {});
+    assert.deepEqual(linkTool.prepareArguments({ features: ["activity"] }), { features: ["activity"] });
+    assert.deepEqual(extensionHarness.treeTYCommands, []);
   });
 });
 
@@ -543,10 +874,11 @@ test.test("link tool captures the invoking session before waiting for lifecycle 
     await Promise.all([sessionStart, link]);
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands, [
-      metadataReadCommand,
-      ["treety", "configure", "--cwd", "/workspace/packages/pi", "--", "pi", "--session", piSessionId],
-      ["treety", "metadata", "set-path", "/integrations/pi/sessionId", JSON.stringify(piSessionId)],
+    assert.deepEqual(extensionHarness.node.command, resumeCommand);
+    assert.deepEqual(extensionHarness.node.metadata, {
+      integrations: { pi: { sessionId: piSessionId, features: allFeatures } },
+    });
+    assert.deepEqual(extensionHarness.getActivityCommands(), [
       getActivityCommand("register"),
       getActivityCommand("busy"),
     ]);
@@ -667,16 +999,16 @@ test.test("link tool reports command failure without enabling signals and can re
   let commandShouldFail = true;
 
   await withTreeTYExtension({
-    executeCommand: async () => commandShouldFail
+    executeCommand: async (commandArguments) => commandShouldFail && commandArguments[0] === "configure"
       ? { code: 1, stderr: "configuration failed", stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
     await assert.rejects(extensionHarness.invokeTool("treety_link"), /configuration failed/);
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands, [
-      ["treety", "configure", "--cwd", "/workspace/packages/pi", "--", "pi", "--session", piSessionId],
-    ]);
+    assert.deepEqual(extensionHarness.getActivityCommands(), []);
+    assert.equal(extensionHarness.node.command, undefined);
+    assert.equal(extensionHarness.node.metadata, undefined);
 
     commandShouldFail = false;
     await extensionHarness.invokeTool("treety_link");
@@ -736,7 +1068,7 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
   const registeredEventHandlers = new Map<PiEventName, PiEventHandler>();
   const treeTYCommands: string[][] = [];
   const notifications: string[] = [];
-  const node = options.node ?? { kind: "terminal", id: "shell", name: "Shell" };
+  const node: TreeTYNode = options.node ?? { kind: "terminal", id: "shell", name: "Shell" };
   let currentSessionId = piSessionId;
   let isIdle = true;
 
@@ -762,13 +1094,8 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
         return { code: 0, stderr: "", stdout: JSON.stringify(node.metadata ?? null) };
       }
 
-      if (commandArguments[0] === "metadata" && commandArguments[1] === "set-path") {
-        node.metadata = {
-          integrations: { pi: { sessionId: JSON.parse(commandArguments[3]!) } },
-        };
-      }
-
-      if (commandArguments[0] === "configure" && commandArguments.includes("--if-node")) {
+      if (commandArguments[0] === "configure") {
+        assert.ok(commandArguments.includes("--if-node"));
         assert.deepEqual(
           JSON.parse(commandArguments[commandArguments.indexOf("--if-node") + 1]!),
           node,
@@ -780,7 +1107,21 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
           );
         }
 
+        if (commandArguments.includes("--cwd")) {
+          node.cwd = commandArguments[commandArguments.indexOf("--cwd") + 1];
+        }
+
         if (commandArguments.includes("--clear-command")) delete node.command;
+
+        const commandSeparatorIndex = commandArguments.indexOf("--");
+
+        if (commandSeparatorIndex !== -1) {
+          assert.ok(!commandArguments.includes("--clear-command"));
+          node.command = {
+            executable: commandArguments[commandSeparatorIndex + 1]!,
+            args: commandArguments.slice(commandSeparatorIndex + 2),
+          };
+        }
       }
 
       return { code: 0, stderr: "", stdout: "" };
@@ -791,7 +1132,9 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
   });
 
   return {
+    node,
     treeTYCommands,
+    getActivityCommands: () => treeTYCommands.filter((command) => command[1] === "activity"),
     notifications,
     registeredTools,
     setSessionId: (sessionId: string) => {
@@ -800,21 +1143,24 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
     setIsIdle: (nextIsIdle: boolean) => {
       isIdle = nextIsIdle;
     },
-    invokeTool: async (toolName: string): Promise<PiToolResult> => {
+    invokeTool: async (
+      toolName: string,
+      parameters: Parameters<PiTool["execute"]>[1] = {},
+    ): Promise<PiToolResult> => {
       const tool = registeredTools.get(toolName);
 
       assert.ok(tool, `${toolName} must be registered`);
 
-      return tool.execute("tool-call-123", {}, undefined, undefined, {
+      return tool.execute("tool-call-123", parameters, undefined, undefined, {
         cwd: extensionContext.cwd,
         isIdle: extensionContext.isIdle,
         sessionManager: extensionContext.sessionManager,
       });
     },
-    invokeCommand: async (commandName: string) => {
+    invokeCommand: async (commandName: string, commandArguments = "") => {
       const command = registeredCommands.get(commandName);
       assert.ok(command, `${commandName} must be registered`);
-      await command.handler("", extensionContext);
+      await command.handler(commandArguments, extensionContext);
     },
     emitEvent: async (
       eventName: PiEventName | "agent_end",

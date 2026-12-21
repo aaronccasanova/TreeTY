@@ -54,6 +54,23 @@ nodeTest.test("linked idle overrides its enclosing shell and never double counts
   assert.equal(tracker.endShellExecution(nextExecution, 35_000), true);
 });
 
+nodeTest.test("an attention-only reporter suppresses the enclosing command's spinner and completion mark", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracker = new TerminalActivityTracker(() => {});
+  const execution = {};
+
+  tracker.startShellExecution(execution, 0);
+  tracker.setExplicitActivity("unknown");
+  context.mock.timers.tick(5_000);
+
+  assert.deepEqual(tracker.getActivity(), { state: "unknown", showSpinner: false });
+
+  tracker.setExplicitActivity(undefined);
+
+  assert.deepEqual(tracker.getActivity(), { state: "unknown", showSpinner: false });
+  assert.equal(tracker.endShellExecution(execution, 6_000), false);
+});
+
 nodeTest.test("late completion cannot stop a newer command or create its attention", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracker = new TerminalActivityTracker(() => {});

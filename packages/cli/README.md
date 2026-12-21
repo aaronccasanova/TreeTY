@@ -118,11 +118,17 @@ treety activity unregister --reporter example-run-123 --pid 12345
 
 The node and config default to the terminal environment. The host session defaults to `TREETY_SESSION_ID`, or you can pass `--session <host-session-id>`. This is a TreeTY terminal runtime identifier, not a POSIX session ID. Missing or retired host sessions are rejected. `--reporter` identifies this reporting integration instance. `--pid` is the PID of the process reporting work, not the short-lived CLI invocation. The example values above are placeholders.
 
-`register` installs an idle reporter, replacing any previous reporter for that runtime session. `unregister` removes only the matching reporter and preserves attention. These are registration operations. `busy` and `idle` are TreeTY work states, not operating-system scheduling states. `busy` clears attention atomically. `idle` and `register` preserve attention by default and accept `--attention set|clear`.
+`register` replaces any previous reporter and its signal selection for that runtime session. By default, activity starts idle and `busy` clears attention atomically. `idle` and `register` preserve attention unless you pass `--attention set|clear`. `unregister` removes only the matching reporter and preserves attention.
+
+Use `--signals` on `activity register` to choose which signals your reporter controls. Later reports inherit that selection. Register again to change it.
+
+- `--signals activity` reports busy and idle without setting or clearing attention. Manual marks survive the next busy report. Passing `--attention` fails.
+- `--signals attention` reports activity as `unknown`. Send `busy` to clear attention and `idle --attention set` to mark completion. Plain `idle` leaves attention unchanged.
+- `--signals activity,attention` or `--signals attention,activity` selects both, the same as omitting the option.
 
 Pass `--metadata-path <json-pointer>` when registering an integration that stores its reporter ID in node metadata, for example `/integrations/example/sessionId`. TreeTY requires that value to equal `--reporter`, preserves the guard on later busy and idle updates, and validates it again when the host reads activity. Unregister can remove its matching activity after the metadata is removed. An older reporter cannot unregister a replacement reporter or process.
 
-Multiple host sessions can report independent activity for the same node, including terminals in different VS Code windows. Attention remains attached to the node. Keep standalone CLI versions aligned with the host adapter and integration, as older attention-only state readers can discard runtime activity fields.
+Multiple host sessions can report independent activity for the same node, including terminals in different VS Code windows. Attention remains attached to the node. Update all CLI and host instances before selecting individual signals. Older readers can discard the selection or reject the `unknown` activity state.
 
 To override activity animation for one terminal:
 

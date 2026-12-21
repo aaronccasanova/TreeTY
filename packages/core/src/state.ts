@@ -25,6 +25,7 @@ export interface SetTreeNodeActivityOptions {
   sessionId: string;
   reporterId: string;
   processId: number;
+  signals?: TreeNodeActivity["signals"];
   metadataPath?: string;
   needsAttention?: boolean;
 }
@@ -470,16 +471,12 @@ function updateTreeStateActivity(
   nodeId: string,
   options: SetTreeNodeActivityOptions,
 ): TreeState {
-  const treeNodeActivity = parseTreeNodeActivity({
-    sessionId: options.sessionId,
-    reporterId: options.reporterId,
-    processId: options.processId,
-    state: options.action === "busy" ? "busy" : "idle",
-    metadataPath: options.metadataPath,
-  });
-
   if (!["register", "busy", "idle", "unregister"].includes(options.action)) {
     throw new TreeStateError("Activity action must be register, busy, idle, or unregister.");
+  }
+
+  if (options.signals !== undefined && options.action !== "register") {
+    throw new TreeStateError("Only register accepts a signal selection.");
   }
 
   if (options.needsAttention !== undefined) {
@@ -501,6 +498,15 @@ function updateTreeStateActivity(
   }
 
   const previousTreeNodeActivity = treeNodeSessionState.activity;
+  const signals = options.action === "register" ? options.signals : previousTreeNodeActivity?.signals;
+  const treeNodeActivity = parseTreeNodeActivity({
+    sessionId: options.sessionId,
+    reporterId: options.reporterId,
+    processId: options.processId,
+    state: signals === "attention" ? "unknown" : options.action === "busy" ? "busy" : "idle",
+    signals,
+    metadataPath: options.metadataPath,
+  });
 
   if (options.action !== "register") {
     if (
@@ -533,7 +539,13 @@ function updateTreeStateActivity(
     throw new TreeStateError("Activity reporter does not match the current node metadata.");
   }
 
+  if (signals === "activity" && options.needsAttention !== undefined) {
+    throw new TreeStateError("An activity-only reporter cannot change attention.");
+  }
+
   treeNodeSessionState.activity = treeNodeActivity;
+
+  if (signals === "activity") return treeState;
 
   if (options.action === "busy" || options.needsAttention === false) {
     delete treeNodeState.needsAttention;
@@ -557,7 +569,19 @@ function parseTreeNodeActivity(activityValue: unknown): TreeNodeActivity {
     throw new TreeStateError("Activity processId must be a positive integer.");
   }
 
-  if (activityRecord.state !== "busy" && activityRecord.state !== "idle") {
+  if (
+    activityRecord.signals !== undefined &&
+    activityRecord.signals !== "activity" &&
+    activityRecord.signals !== "attention"
+  ) {
+    throw new TreeStateError('Activity signals must be "activity" or "attention" when specified.');
+  }
+
+  if (activityRecord.signals === "attention") {
+    if (activityRecord.state !== "unknown") {
+      throw new TreeStateError('Attention-only reporters require an activity state of "unknown".');
+    }
+  } else if (activityRecord.state !== "busy" && activityRecord.state !== "idle") {
     throw new TreeStateError('Activity state must be "busy" or "idle".');
   }
 
@@ -567,6 +591,8 @@ function parseTreeNodeActivity(activityValue: unknown): TreeNodeActivity {
     processId: activityRecord.processId,
     state: activityRecord.state,
   };
+
+  if (activityRecord.signals !== undefined) treeNodeActivity.signals = activityRecord.signals;
 
   if (activityRecord.metadataPath !== undefined) {
     if (typeof activityRecord.metadataPath !== "string") {

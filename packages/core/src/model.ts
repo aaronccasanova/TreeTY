@@ -103,7 +103,8 @@ export interface TreeNodeActivity {
   sessionId: string;
   reporterId: string;
   processId: number;
-  state: "busy" | "idle";
+  state: "busy" | "idle" | "unknown";
+  signals?: "activity" | "attention";
   metadataPath?: string;
 }
 

@@ -16,6 +16,7 @@ import {
   RestartPolicy,
   TerminalEnvironment,
   TreeConfig,
+  TreeNodeActivity,
   TreeNodeConfig,
   TreeNodeDefaults,
   UpdateTreeNodeOptions,
@@ -591,6 +592,7 @@ async function runActivityCommand(
     sessionId,
     reporterId,
     processId: Number(processIdContent),
+    signals: getActivitySignals(context.parsedCommandArguments, action),
     metadataPath: getOptionValue(context.parsedCommandArguments, "--metadata-path"),
     needsAttention: attention === undefined ? undefined : attention === "set",
   });
@@ -600,6 +602,24 @@ async function runActivityCommand(
   });
 
   return 0;
+}
+
+function getActivitySignals(
+  parsedCommandArguments: ParsedCommandArguments,
+  action: string,
+): TreeNodeActivity["signals"] {
+  const signalOptions = getOptionValues(parsedCommandArguments, "--signals");
+
+  if (signalOptions.length === 0) return undefined;
+  if (action !== "register") throw new Error("Only activity register accepts --signals.");
+  if (signalOptions.length > 1) throw new Error("Pass --signals once with a comma-separated list.");
+
+  const signals = signalOptions[0];
+
+  if (signals === "activity" || signals === "attention") return signals;
+  if (signals === "activity,attention" || signals === "attention,activity") return undefined;
+
+  throw new Error('Use --signals with "activity", "attention", or both separated by a comma.');
 }
 
 async function runAttentionCommand(

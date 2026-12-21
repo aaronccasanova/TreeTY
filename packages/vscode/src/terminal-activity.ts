@@ -13,7 +13,7 @@ interface ShellActivity {
 export class TerminalActivityTracker {
   private shellActivity: ShellActivity | undefined;
   private shellIdleObserved = false;
-  private explicitActivity: "busy" | "idle" | undefined;
+  private explicitActivity: TerminalActivity["state"] | undefined;
   private activity: TerminalActivity = { state: "unknown", showSpinner: false };
   private spinnerTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -51,7 +51,7 @@ export class TerminalActivityTracker {
     return needsAttention;
   }
 
-  public setExplicitActivity(state: "busy" | "idle" | undefined): void {
+  public setExplicitActivity(state: TerminalActivity["state"] | undefined): void {
     this.explicitActivity = state;
 
     if (state !== undefined && this.shellActivity) {

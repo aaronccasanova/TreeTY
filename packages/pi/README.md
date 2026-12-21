@@ -30,17 +30,56 @@ The Pi extension currently has no runtime package dependencies and does not impo
 
 ## Link and unlink sessions
 
-Ask Pi to link or unlink its current session using the `treety_link` and `treety_unlink` tools. Both take no arguments and use Pi's current session ID. They share the slash commands' behavior, return a confirmation as a tool result, and report failures through Pi's normal tool error handling. They work without an interactive UI.
+Run `/treety-link` in Pi inside a TreeTY terminal. By default, TreeTY resumes the session, shows its activity, and marks completion. Use `--features` to choose exactly what to enable.
 
-Run `/treety-link` from Pi inside a TreeTY terminal. `/treety-setup` remains a compatibility alias for the same command. The command records the current session ID from Pi's session manager, captures Pi's current working directory, configures the terminal to resume it with `pi --session <session-id>` from that directory, and enables lifecycle activity signaling.
+| Command | Behavior |
+| --- | --- |
+| `/treety-link --features resume,activity` | Resume this session and show work without changing attention. |
+| `/treety-link --features activity` | Show work and keep your own startup command and directory. |
+| `/treety-link --features attention` | Clear and mark attention without showing a work spinner. |
+| `/treety-link --features resume` | Configure startup without sending Pi activity or attention reports. |
+| `/treety-link` | Enable all three, including after an earlier selection. |
 
-A linked Pi session is idle while waiting for input and busy throughout an agent run, including tools, automatic retries, queued follow-ups, and automatic compaction. Final `agent_settled` marks it idle and needing attention. `agent_end` does not mark it idle as Pi may continue automatically. Manual `/compact` is busy until it succeeds, fails, or is cancelled. Successful manual compaction also marks attention. Pi versions with `ui_prompt_start` and `ui_prompt_end` show idle during a blocking extension dialog and resume busy if work remains. Opening a dialog does not create a completion attention marker.
+Each call replaces the selection. Combine any of the three names in a single comma-separated list. Empty lists, duplicate names, and unknown features fail before the terminal changes. Use `/treety-unlink` to remove the link entirely. `/treety-setup` remains an alias for `/treety-link`.
 
-Run `/treety-unlink` when you're finished with the linked conversation but want to keep the terminal. It removes this session's `/integrations/pi/sessionId` and the exact `pi --session <session-id>` startup command written by `/treety-link`. The terminal stays open, its node and working directory remain, and your saved Pi conversation is untouched. Later restarts use the terminal's shell unless you've set a custom startup command. You can keep chatting or exit Pi normally, and run `/treety-link` again whenever you want to relink.
+The `treety_link` tool takes the same selection as an optional array, for example `{"features":["resume","activity"]}`. Pass `{}` for all three features. The `treety_unlink` tool takes no arguments. Both tools use Pi's current session ID and work without an interactive UI.
 
-Unlink preserves unrelated metadata, shell/environment settings, and `restartPolicy`. If you've replaced the startup command, it keeps that custom command and tells you. It refuses to unlink a different session's association. Repeated use is harmless, and a configuration changed concurrently is left untouched so you can retry. Lifecycle hooks reread current metadata on startup and session changes, so stale terminal environment values don't reenable the unlinked session. Unlink, exit, reload, and session changes unregister this process's activity reporter. Existing attention markers are left alone. Starting work clears attention atomically with its busy signal.
+### What each feature controls
 
-Keep the TreeTY CLI compatible with this Pi extension. For the VS Code host, follow the [local build workflow](../../README.md#install-a-local-build): run `pnpm install:snapshot`, reload the VS Code window, and recreate terminals to pick up the updated bundled CLI and environment. Pi's `/reload` does not rebuild or install the VS Code extension or CLI. The integration requires the CLI's `activity` commands and guarded `configure --if-node` support, plus the `TREETY_SESSION_ID` supplied by a managed terminal. Each activity signal carries the Pi session ID, process ID, and `/integrations/pi/sessionId` metadata guard. TreeTY checks these against the current terminal session and link, so an old process cannot change a replacement session's activity or attention. Unregistering can only remove that process's matching reporter record.
+- **Resume** sets the terminal's working directory to Pi's current directory and replaces its startup command with `pi --session <session-id>`. It leaves `restartPolicy` alone. Dropping resume removes the previous link's exact managed command, even when linking a replacement session. It keeps the directory and any custom command.
+- **Activity** shows busy during a run, including tools, retries, queued follow-ups, and automatic compaction. Pi reports idle on final `agent_settled` and while waiting for input. On Pi versions with UI prompt events, a blocking dialog temporarily shows idle. Manual `/compact` stays busy until it finishes, fails, or is cancelled.
+- **Attention** clears the mark when work starts and sets it on final settlement or successful manual compaction. A dialog or intermediate `agent_end` does not mark completion. When you omit attention, Pi leaves manual marks alone throughout the run.
+
+Activity and attention use a shared reporter. With attention alone, TreeTY shows activity as unknown and suppresses the enclosing shell command's spinner. With resume alone, no Pi reporter runs. The host's normal shell integration still applies.
+
+### Use a custom launcher
+
+A launcher can opt in without invoking a slash command or tool. Before starting Pi, put the real Pi session ID and desired features in the terminal's metadata. For a worker whose startup you manage, use a fragment like this in the terminal definition.
+
+```json
+{
+  "metadata": {
+    "integrations": {
+      "pi": {
+        "sessionId": "<pi-session-id>",
+        "features": ["activity"]
+      }
+    }
+  }
+}
+```
+
+Start that session with this extension loaded in a managed terminal. The host provides `TREETY_CONFIG_FILE`, `TREETY_NODE_ID`, and `TREETY_SESSION_ID`. The last value identifies the terminal runtime. Pi gets its own session ID from its session manager. The extension reads the current node metadata on startup, session changes, and `/reload`. A matching ID enables the selected reports. The startup command and environment alone do not opt a session in.
+
+Recovery never rewrites the launch command or directory. If a launcher wants resume, it must configure startup itself or run the link command with resume enabled. Existing links with a session ID and no `features` field keep all three behaviors. An invalid feature list disables reporting.
+
+### Unlink and update
+
+Run `/treety-unlink` to remove this session's ID and features and stop its reporter. TreeTY only removes an exact `pi --session <session-id>` command when matching link metadata includes resume. A matching command without that ownership stays in place. Unlink preserves the open terminal, working directory, unrelated settings and metadata, saved conversation, and existing attention. It refuses another session's link and is safe to repeat.
+
+Link and unlink use a single guarded configuration update. If the node changes concurrently, retry after checking the new settings. Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
+
+Update the Pi extension, CLI, and host together before selecting features. Older Pi extensions may ignore arguments and overwrite a custom startup command. Older TreeTY readers can discard the signal selection or reject an attention-only reporter's `unknown` state. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
 
 The extension uses small local interfaces for the Pi APIs it calls. Pi executes `src/extension.ts` directly, while the package's build and test scripts compile it only for static validation and isolated tests.
 

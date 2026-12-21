@@ -216,6 +216,49 @@ test.test("JSON receipts return generated IDs and each committed config mutation
   assert.deepEqual(cliFixture.errors, []);
 });
 
+test.test("activity register selects the signals for subsequent reports", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+  const reporterArguments = ["--reporter", "builder", "--pid", "123", "--json"];
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["add", "terminal", "Build", "--id", "shell"], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+
+  for (const signals of ["activity", "attention", "activity,attention", "attention,activity"]) {
+    assert.equal(await runCli(["attention", "set"], cliFixture.runCliOptions), 0);
+    assert.equal(await runCli([
+      "activity", "register", ...reporterArguments, "--signals", signals,
+    ], cliFixture.runCliOptions), 0);
+    assert.equal(await runCli(["activity", "busy", ...reporterArguments], cliFixture.runCliOptions), 0);
+
+    const receipt = JSON.parse(cliFixture.messages.at(-1) ?? "");
+    const activity = receipt.state.sessions["host-session"].activity;
+
+    assert.equal(activity.state, signals === "attention" ? "unknown" : "busy");
+    assert.equal(activity.signals, signals.includes(",") ? undefined : signals);
+    assert.equal(Boolean(receipt.state.needsAttention), signals === "activity");
+  }
+
+  assert.deepEqual(cliFixture.errors, []);
+
+  const initialTreeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  for (const commandArguments of [
+    ["register", "--signals", "activity,activity"],
+    ["register", "--signals", "activity,"],
+    ["register", "--signals", "unsupported"],
+    ["register", "--signals", "activity", "--signals", "attention"],
+    ["register", "--signals", "activity", "--attention", "set"],
+    ["idle", "--signals", "activity,attention"],
+    ["busy", "--signals", "attention"],
+    ["unregister", "--signals", "activity"],
+  ]) {
+    assert.equal(await runCli(["activity", ...commandArguments, ...reporterArguments], cliFixture.runCliOptions), 1);
+  }
+
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), initialTreeState);
+});
+
 test.test("attention and activity JSON receipts contain the returned node state", async (testContext) => {
   const cliFixture = await createCliFixture(testContext);
 
