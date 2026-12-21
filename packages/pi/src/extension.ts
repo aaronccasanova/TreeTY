@@ -156,7 +156,19 @@ export default function registerTreeTYExtension(
 
     if (!reporter) return;
 
-    await reportPiEvent(extensionAPI, reporter, "register");
+    try {
+      await reportPiEvent(extensionAPI, reporter, "register");
+    } catch (registrationError) {
+      // A failed relink can leave the previous registration busy with callbacks disabled.
+      try {
+        await unregisterReporter(reporter.sessionId);
+      } catch {
+        // Keep the original error and retain ownership for a cleanup retry.
+      }
+
+      throw registrationError;
+    }
+
     registeredReporter = reporter;
     reportingEnabled = true;
 

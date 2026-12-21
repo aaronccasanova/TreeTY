@@ -235,6 +235,90 @@ test.test("activity-only reports preserve attention mid-run, after a prompt, and
   });
 });
 
+test.test("failed same-session registration retires busy activity and keeps the new features for retry", async () => {
+  const node: TreeTYNode = {
+    kind: "terminal", id: "shell", name: "Shell",
+    metadata: { integrations: { pi: { sessionId: piSessionId, features: ["activity", "attention"] } } },
+  };
+  let failRegistration = false;
+
+  await withTreeTYExtension({
+    node,
+    executeCommand: async (commandArguments) => failRegistration && commandArguments[1] === "register"
+      ? { code: 1, stderr: "registration failed", stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("agent_start");
+
+    failRegistration = true;
+    await assert.rejects(extensionHarness.invokeTool("treety_link", { features: ["activity"] }), /registration failed/);
+    failRegistration = false;
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(node.metadata, { integrations: { pi: { sessionId: piSessionId, features: ["activity"] } } });
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy"),
+      getActivityCommand("register"),
+      getActivityCommand("unregister"),
+    ]);
+
+    await extensionHarness.invokeCommand("treety-link", "--features activity");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("agent_settled");
+
+    assert.deepEqual(extensionHarness.getReporterCommands().slice(4), [
+      getActivityCommand("register"),
+      getActivityCommand("busy", "preserve"),
+      getActivityCommand("idle"),
+    ]);
+  });
+});
+
+test.test("a failed first registration does not attempt to remove an existing reporter", async () => {
+  await withTreeTYExtension({
+    executeCommand: async (commandArguments) => commandArguments[1] === "register"
+      ? { code: 1, stderr: "registration failed", stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await assert.rejects(extensionHarness.invokeCommand("treety-link", "--features activity"), /registration failed/);
+    await extensionHarness.emitEvent("agent_settled");
+    await extensionHarness.emitEvent("session_shutdown");
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [getActivityCommand("register")]);
+  });
+});
+
+test.test("failed relink cleanup preserves the registration error and retries on shutdown", async () => {
+  let failReports = false;
+
+  await withTreeTYExtension({
+    node: createLinkedNode(),
+    executeCommand: async (commandArguments) => failReports && commandArguments[0] === "activity"
+      ? { code: 1, stderr: `${commandArguments[1]} failed`, stdout: "" }
+      : undefined,
+  }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("agent_start");
+    failReports = true;
+    await assert.rejects(extensionHarness.invokeCommand("treety-link", "--features activity"), { message: "register failed" });
+
+    failReports = false;
+    await extensionHarness.emitEvent("agent_settled");
+    await extensionHarness.emitEvent("session_shutdown");
+    await extensionHarness.emitEvent("session_shutdown");
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy"),
+      getActivityCommand("register"),
+      getActivityCommand("unregister"),
+      getActivityCommand("unregister"),
+    ]);
+  });
+});
+
 test.test("retrying a resume-only link retires the reporter after a failed unregister", async () => {
   let failUnregister = true;
 
