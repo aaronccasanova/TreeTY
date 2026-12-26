@@ -6,6 +6,7 @@ import {
   loadDocumentFile,
   mutateDocumentFile,
 } from "./file-storage";
+import { applyTerminalIntegrationEvent, TerminalIntegrationEvent } from "./integration";
 import {
   ResolvedTreeNode,
   JsonValue,
@@ -16,6 +17,7 @@ import {
   TreeConfig,
   TreeNodeConfig,
   TreeState,
+  TreeTerminalConfig,
 } from "./model";
 import { getTreeNode } from "./tree-editor";
 
@@ -387,6 +389,41 @@ export function getTreeNodeActivity(
   return treeNodeActivity;
 }
 
+export type { TerminalIntegrationEvent } from "./integration";
+
+export async function reportTerminalIntegrationEvent(
+  treeConfigFilePath: string,
+  nodeId: string,
+  event: TerminalIntegrationEvent,
+): Promise<void> {
+  const reporter = parseTreeNodeReporter(event.reporter);
+
+  await mutateDocumentFile(
+    treeConfigFilePath,
+    parseTreeConfigContent,
+    formatTreeConfigContent,
+    async (treeConfig) => {
+      const terminal = assertTerminalNode(treeConfig, nodeId);
+      let updatedTreeConfig = treeConfig;
+
+      await mutateTreeStateFile(treeConfigFilePath, () => treeConfig, (treeState) => {
+        const nodeState = getTreeNodeState(treeState, nodeId);
+        const session = getTreeNodeSessionState(nodeState, reporter.sessionId);
+
+        if (!nodeState || !session) {
+          throw new TreeStateError(`Terminal session "${reporter.sessionId}" is no longer current.`);
+        }
+
+        updatedTreeConfig = applyTerminalIntegrationEvent(treeConfig, terminal, nodeState, session, { ...event, reporter });
+
+        return treeState;
+      });
+
+      return updatedTreeConfig;
+    },
+  );
+}
+
 export async function setTreeNodeActivity(
   treeConfigFilePath: string,
   nodeId: string,
@@ -704,7 +741,7 @@ function getReporterMetadataMatches(
   return metadataValue === reporter.reporterId;
 }
 
-function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeNodeConfig {
+function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeTerminalConfig {
   const treeNode = getTreeNode(treeConfig, nodeId);
 
   if (!treeNode) {

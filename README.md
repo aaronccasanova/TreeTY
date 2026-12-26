@@ -54,7 +54,7 @@ Reload VS Code and create new terminals afterward. This fallback reuses `artifac
 - Serialize tree and local-state mutations with cooperative locks and atomic replacement.
 - Show theme-aware status dots, delayed native activity, and independent attention.
 - Track shell command completion and explicit activity reports with per-terminal animation controls.
-- Resume linked Pi and Codex sessions through optional integrations.
+- Resume linked Pi, Codex CLI, and Claude Code sessions through optional integrations.
 - Optionally add explicitly configured project directories to VS Code Explorer and Source Control.
 
 ## Architecture
@@ -79,9 +79,10 @@ packages/pi
   minimal local Pi API types with no Pi runtime dependency
 
 packages/codex
-  Codex plugin package
-  session resume setup and lifecycle attention signaling
-  dependency-free lifecycle hook and setup command
+  Codex CLI plugin with lifecycle hooks and session linking
+
+packages/claude
+  Claude Code mod with lifecycle hooks and local link commands
 
 packages/vscode
   TreeDataProvider adapter
@@ -286,16 +287,29 @@ Use `/treety-unlink` or `treety_unlink` to remove the link while keeping the ter
 
 ## Codex integration
 
-Add this repository as a Codex marketplace, then install the TreeTY Codex plugin:
+Load the [TreeTY Codex plugin](packages/codex/README.md) and trust its hooks. Put the current session ID and selected features under `metadata.integrations.codex` to enable reporting without submitting a prompt. The plugin tracks work from prompt submission through completion or interruption. It also tracks manual compaction.
 
-```sh
-codex plugin marketplace add aaronccasanova/TreeTY --ref main
-codex plugin add treety-codex@treety
+## Claude Code integration
+
+Load the [TreeTY Claude Code mod](packages/claude/README.md) with `claude --plugin-dir /path/to/TreeTY/packages/claude`. Use `metadata.integrations.claude` or run `/treety-link`, `/treety-link --features activity,attention`, or `/treety-unlink` locally. Keep the mod available on resume by configuring its path in the terminal environment.
+
+## Configure an integration from a launcher
+
+For either plugin, use the actual session ID and the complete set of features you want. For example, an activity-only terminal keeps its launch command, working directory, and manual attention marks.
+
+```json
+{
+  "metadata": {
+    "integrations": {
+      "codex": { "sessionId": "<session-id>", "features": ["activity"] }
+    }
+  }
+}
 ```
 
-After trusting the plugin hooks, select `$treety-codex:treety-setup` from the `$` menu inside a TreeTY terminal. Codex validates slash commands before `UserPromptSubmit`, so the plugin registers a minimal explicit-only skill that the hook intercepts without sending the submission to the model.
+Replace `codex` with `claude` for Claude Code. Add `attention` to clear marks on work and set them on completion. Add `resume` to let the matching session fill an empty startup command for future launches. To resume on the first launch, supply the command in the terminal definition. Update the host, bundled CLI, and plugin together. See [integration events](packages/cli/README.md#link-a-terminal-integration) for feature selection, link ownership, and session guards.
 
-The setup hook stores the current Codex session ID at `/integrations/codex/sessionId`, configures the terminal to start with `codex resume <session-id>`, and captures Codex's current working directory. The plugin clears attention on `UserPromptSubmit` and sets it on `Stop` or `PostCompact`. Each event reads current TreeTY metadata first, so replacing the linked session disables signaling from the old session.
+## Workspace directories
 
 Opening a terminal can also add its explicitly configured project directory to the VS Code workspace. This makes the directory visible in Explorer and lets VS Code's native Source Control integration discover its repository. `TreeTY: Explorer Directory Sync` defaults to `never` and also supports `prompt` or `always`. Every group and terminal exposes an explicit Add directory to VS Code workspace action. Terminal actions prefer a configured project directory, then the live current working directory, then a configured working directory. Groups without their own directory offer a filterable list of resolved descendant directories. Directory configuration uses the same filterable path field and collects every live descendant CWD for groups. The confirmation shows the exact absolute path before changing the workspace.
 
@@ -339,7 +353,7 @@ This builds the required core package and extension, then writes an artifact suc
 
 Use `pnpm package` for `artifacts/treety-<version>.vsix`, or `pnpm package:pre-release` for a Marketplace pre-release artifact. Neither command installs the extension or publishes anything.
 
-Keep adding Changesets for shipped changes. Local builds do not require merging the generated `Version Packages` PR. Merge that PR when a published release is wanted. The core library, CLI, Pi integration, Codex integration, and VS Code extension remain independently versioned.
+Keep adding Changesets for shipped changes. Local builds do not require merging the generated `Version Packages` PR. Merge that PR when a published release is wanted. The core library, CLI, optional integrations, and VS Code extension remain independently versioned.
 
 VS Code pre-releases use odd minor versions (`0.1.x`, `0.3.x`, etc). Stable releases use even minor versions (`0.2.x`, `0.4.x`, etc). Pre-release status is stored in the VSIX manifest rather than a SemVer suffix.
 

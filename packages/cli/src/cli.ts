@@ -13,10 +13,12 @@ import {
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
+  reportTerminalIntegrationEvent,
   reportTreeNodeAttention,
   RestartPolicy,
   SetTreeNodeActivityOptions,
   TerminalEnvironment,
+  TerminalIntegrationEvent,
   TreeConfig,
   TreeNodeReporter,
   TreeNodeConfig,
@@ -148,6 +150,10 @@ export async function runCli(
 
     if (commandName === "metadata") {
       return await runMetadataCommand(treeConfigCommandContext);
+    }
+
+    if (commandName === "integration") {
+      return await runIntegrationCommand(treeConfigCommandContext);
     }
 
     if (commandName === "activity") {
@@ -561,6 +567,63 @@ async function runMetadataCommand(
   );
 }
 
+async function runIntegrationCommand(context: TreeConfigCommandContext): Promise<number> {
+  const commandDefinition = getCommandDefinition("integration");
+  const parsedCommandArguments = context.parsedCommandArguments;
+  const key = parsedCommandArguments.commandArguments[1];
+  const action = parsedCommandArguments.commandArguments[2];
+
+  assertAllowedOptions(parsedCommandArguments, commandDefinition.optionNames);
+
+  if (!key || !action || parsedCommandArguments.commandArguments.length !== 3) {
+    throw new Error(`Usage: treety ${commandDefinition.usage.join("\n       treety ")}`);
+  }
+
+  const reporter = getReporter(context, "integration");
+  const command = getTerminalCommand(parsedCommandArguments);
+  const cwd = getOptionValue(parsedCommandArguments, "--cwd");
+  const featureSelections = getOptionValues(parsedCommandArguments, "--features");
+  const features = featureSelections[0]?.split(",");
+
+  if (featureSelections.length > 1 || (features && action !== "link")) {
+    throw new Error("Only link accepts a single --features list.");
+  }
+
+  if (cwd && action !== "link" && action !== "start") {
+    throw new Error("Only link and start accept --cwd.");
+  }
+
+  let event: TerminalIntegrationEvent;
+
+  if (action === "link") {
+    if (!command || !cwd) throw new Error("Link requires --cwd and a resume command after --.");
+
+    event = { key, action, reporter, command, cwd, features };
+  } else if (action === "unlink") {
+    if (!command) throw new Error("Unlink requires the expected resume command after --.");
+
+    event = { key, action, reporter, command };
+  } else if (action === "start") {
+    event = { key, action, reporter, command, cwd };
+  } else if (action === "busy" || action === "idle" || action === "complete" || action === "end") {
+    if (command) throw new Error("Work reports do not accept startup commands.");
+
+    event = { key, action, reporter };
+  } else {
+    throw new Error(`Unknown integration action "${action}".`);
+  }
+
+  await reportTerminalIntegrationEvent(context.treeConfigFilePath, getTargetNodeId(context), event);
+
+  if (action === "link") {
+    context.runCliOptions.output.writeOutput(`Linked ${key} with ${features?.join(", ") ?? "resume, activity, attention"}.`);
+  }
+
+  if (action === "unlink") context.runCliOptions.output.writeOutput(`Unlinked ${key}.`);
+
+  return 0;
+}
+
 async function runActivityCommand(
   context: TreeConfigCommandContext,
 ): Promise<number> {
@@ -623,15 +686,16 @@ function getActivityOptions(context: TreeConfigCommandContext): SetTreeNodeActiv
   throw new Error("Use --attention set or clear with register or idle, or --attention preserve with busy.");
 }
 
-function getReporter(context: TreeConfigCommandContext): TreeNodeReporter {
-  if (context.parsedCommandArguments.terminalCommandArguments.length > 0) {
+function getReporter(context: TreeConfigCommandContext, mode: "report" | "integration" = "report"): TreeNodeReporter {
+  if (mode === "report" && context.parsedCommandArguments.terminalCommandArguments.length > 0) {
     throw new Error("Reporter commands do not accept terminal command arguments.");
   }
 
   const sessionId = getOptionValue(context.parsedCommandArguments, "--session") ??
     context.runCliOptions.environment[treeTYSessionIdEnvironmentName];
   const reporterId = getOptionValue(context.parsedCommandArguments, "--reporter");
-  const processIdContent = getOptionValue(context.parsedCommandArguments, "--pid");
+  const processIdContent = getOptionValue(context.parsedCommandArguments, "--pid") ??
+    (mode === "integration" ? String(process.ppid) : undefined);
 
   if (!sessionId) throw new Error("Reporting requires TREETY_SESSION_ID or --session <host-session-id>.");
   if (!reporterId) throw new Error("Reporting requires --reporter <id>.");

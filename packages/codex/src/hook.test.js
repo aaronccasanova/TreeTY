@@ -1,289 +1,128 @@
 import * as assert from "node:assert/strict";
 import * as childProcess from "node:child_process";
+import * as fs from "node:fs";
 import * as test from "node:test";
 import * as url from "node:url";
 
 import { runCodexHook } from "./hook.js";
 
-const treeTYEnvironment = {
+const environment = {
   TREETY_CONFIG_FILE: "/workspace/.treety/tree.json",
   TREETY_NODE_ID: "shell",
+  TREETY_SESSION_ID: "host",
 };
+const input = {
+  cwd: "/workspace with spaces",
+  hook_event_name: "UserPromptSubmit",
+  session_id: "current",
+};
+const reporter = ["--reporter", "current", "--pid", String(process.ppid)];
+const resume = ["--cwd", input.cwd, "--", "codex", "resume", "current"];
 
-test.test("sets up session resume without a Codex session environment variable", () => {
+test.test("maps only top-level work and manual compaction to lifecycle reports", () => {
   /** @type {string[][]} */
-  const treeTYCommands = [];
+  const commands = [];
+  /** @param {string[]} commandArguments */
+  function runCommand(commandArguments) {
+    commands.push(commandArguments);
 
-  const hookOutput = runCodexHook(
-    {
-      cwd: "/workspace/packages/cli",
-      hook_event_name: "UserPromptSubmit",
-      prompt: "$treety-codex:treety-setup",
-      session_id: "codex-session-123",
-    },
-    {
-      environment: treeTYEnvironment,
-      runCommand: (commandName, commandArguments) => {
-        treeTYCommands.push([commandName, ...commandArguments]);
+    return "";
+  }
 
-        return { code: 0, stderr: "", stdout: "" };
-      },
-    },
-  );
-
-  assert.deepEqual(treeTYCommands, [
-    [
-      "treety",
-      "configure",
-      "--cwd",
-      "/workspace/packages/cli",
-      "--",
-      "codex",
-      "resume",
-      "codex-session-123",
-    ],
-    [
-      "treety",
-      "metadata",
-      "set-path",
-      "/integrations/codex/sessionId",
-      '"codex-session-123"',
-    ],
-    ["treety", "attention", "clear"],
-  ]);
-  assert.deepEqual(hookOutput, {
-    decision: "block",
-    reason:
-      "TreeTY will resume this Codex session and signal when it needs attention.",
-  });
-});
-
-test.test("clears and sets attention for a linked session", () => {
-  /** @type {string[][]} */
-  const treeTYCommands = [];
-
-  /**
-   * @param {string} commandName
-   * @param {string[]} commandArguments
-   */
-  const runCommand = (commandName, commandArguments) => {
-    treeTYCommands.push([commandName, ...commandArguments]);
-
-    if (commandArguments[0] === "metadata") {
-      return {
-        code: 0,
-        stderr: "",
-        stdout: JSON.stringify({
-          integrations: {
-            codex: {
-              sessionId: "codex-session-456",
-            },
-          },
-        }),
-      };
-    }
-
-    return { code: 0, stderr: "", stdout: "" };
-  };
-  const hookInput = {
-    cwd: "/workspace",
-    hook_event_name: "UserPromptSubmit",
-    prompt: "Continue working",
-    session_id: "codex-session-456",
-  };
-
-  const promptHookOutput = runCodexHook(hookInput, {
-    environment: treeTYEnvironment,
-    runCommand,
-  });
-  const stopHookOutput = runCodexHook(
-    { ...hookInput, hook_event_name: "Stop" },
-    { environment: treeTYEnvironment, runCommand },
-  );
-
-  assert.equal(promptHookOutput, undefined);
-  assert.deepEqual(stopHookOutput, {});
-  assert.deepEqual(treeTYCommands, [
-    ["treety", "metadata", "get"],
-    ["treety", "attention", "clear"],
-    ["treety", "metadata", "get"],
-    ["treety", "attention", "set"],
-  ]);
-});
-
-test.test("sets attention after compaction for a linked session", () => {
-  /** @type {string[][]} */
-  const treeTYCommands = [];
-
-  const hookOutput = runCodexHook(
-    {
-      cwd: "/workspace",
-      hook_event_name: "PostCompact",
-      session_id: "codex-session-compact",
-    },
-    {
-      environment: treeTYEnvironment,
-      runCommand: (commandName, commandArguments) => {
-        treeTYCommands.push([commandName, ...commandArguments]);
-
-        if (commandArguments[0] === "metadata") {
-          return {
-            code: 0,
-            stderr: "",
-            stdout: JSON.stringify({
-              integrations: {
-                codex: {
-                  sessionId: "codex-session-compact",
-                },
-              },
-            }),
-          };
-        }
-
-        return { code: 0, stderr: "", stdout: "" };
-      },
-    },
-  );
-
-  assert.equal(hookOutput, undefined);
-  assert.deepEqual(treeTYCommands, [
-    ["treety", "metadata", "get"],
-    ["treety", "attention", "set"],
-  ]);
-});
-
-test.test("does not signal attention after session replacement", () => {
-  /** @type {string[][]} */
-  const treeTYCommands = [];
-
-  const hookOutput = runCodexHook(
-    {
-      cwd: "/workspace",
-      hook_event_name: "Stop",
-      session_id: "codex-session-replacement",
-    },
-    {
-      environment: treeTYEnvironment,
-      runCommand: (commandName, commandArguments) => {
-        treeTYCommands.push([commandName, ...commandArguments]);
-
-        return {
-          code: 0,
-          stderr: "",
-          stdout: JSON.stringify({
-            integrations: {
-              codex: {
-                sessionId: "codex-session-original",
-              },
-            },
-          }),
-        };
-      },
-    },
-  );
-
-  assert.deepEqual(hookOutput, {});
-  assert.deepEqual(treeTYCommands, [["treety", "metadata", "get"]]);
-});
-
-test.test("does not write link metadata when setup fails", () => {
-  /** @type {string[][]} */
-  const treeTYCommands = [];
-
-  const hookOutput = runCodexHook(
-    {
-      cwd: "/workspace/packages/codex",
-      hook_event_name: "UserPromptSubmit",
-      prompt: "$treety-setup",
-      session_id: "codex-session-failed",
-    },
-    {
-      environment: treeTYEnvironment,
-      runCommand: (commandName, commandArguments) => {
-        treeTYCommands.push([commandName, ...commandArguments]);
-
-        return { code: 1, stderr: "configuration failed", stdout: "" };
-      },
-    },
-  );
-
-  assert.deepEqual(hookOutput, {
-    decision: "block",
-    reason: "configuration failed",
-  });
-  assert.deepEqual(treeTYCommands, [
-    [
-      "treety",
-      "configure",
-      "--cwd",
-      "/workspace/packages/codex",
-      "--",
-      "codex",
-      "resume",
-      "codex-session-failed",
-    ],
-  ]);
-});
-
-test.test("rejects setup outside a TreeTY terminal", () => {
-  const hookOutput = runCodexHook(
-    {
-      cwd: "/workspace",
-      hook_event_name: "UserPromptSubmit",
-      prompt: "/treety-setup",
-      session_id: "codex-session-outside",
-    },
-    { environment: {}, runCommand: () => assert.fail("unexpected command") },
-  );
-
-  assert.deepEqual(hookOutput, {
-    decision: "block",
-    reason: "$treety-setup must run inside a TreeTY terminal.",
-  });
-});
-
-test.test("ignores setup prompt aliases", () => {
-  const treeTYSetupPromptAliases = [
-    "treety-setup",
-    " $treety-codex:treety-setup ",
-    " $treety-setup ",
-    " /treety-setup ",
+  const events = [
+    { hook_event_name: "SessionStart", source: "resume" },
+    { hook_event_name: "UserPromptSubmit", prompt: "private" },
+    { hook_event_name: "PreCompact", trigger: "auto" },
+    { hook_event_name: "PostCompact", trigger: "auto" },
+    { hook_event_name: "SessionStart", source: "compact" },
+    { hook_event_name: "Stop", agent_id: "child" },
+    { hook_event_name: "SubagentStop" },
+    { hook_event_name: "Stop" },
+    { hook_event_name: "PreCompact", trigger: "manual" },
+    { hook_event_name: "PostCompact", trigger: "manual" },
+    { hook_event_name: "Interrupt" },
+    { hook_event_name: "SessionEnd" },
   ];
 
-  for (const prompt of treeTYSetupPromptAliases) {
-    const hookOutput = runCodexHook(
-      {
-        cwd: "/workspace",
-        hook_event_name: "UserPromptSubmit",
-        prompt,
-        session_id: "codex-session-alias",
-      },
-      { environment: {}, runCommand: () => assert.fail("unexpected command") },
-    );
+  for (const event of events) {
+    const response = runCodexHook({ ...input, ...event }, { environment, runCommand });
 
-    assert.equal(hookOutput, undefined);
+    assert.deepEqual(response, event.hook_event_name === "Stop" ? {} : undefined);
+  }
+
+  assert.deepEqual(commands, [
+    ["integration", "codex", "start", ...reporter, ...resume],
+    ["integration", "codex", "busy", ...reporter],
+    ["integration", "codex", "complete", ...reporter],
+    ["integration", "codex", "busy", ...reporter],
+    ["integration", "codex", "complete", ...reporter],
+    ["integration", "codex", "idle", ...reporter],
+    ["integration", "codex", "end", ...reporter],
+  ]);
+});
+
+test.test("intercepts the existing explicit setup hook locally, including on failure", () => {
+  for (const prompt of ["$treety-codex:treety-setup", "$treety-setup", "/treety-setup"]) {
+    const response = runCodexHook({ ...input, prompt }, {
+      environment,
+      runCommand(commandArguments) {
+        assert.deepEqual(commandArguments, ["integration", "codex", "link", ...reporter, ...resume]);
+
+        return "Linked.";
+      },
+    });
+
+    assert.deepEqual(response, { decision: "block", reason: "Linked." });
+
+    const failure = runCodexHook({ ...input, prompt }, {
+      environment,
+      runCommand() { throw new Error("Unavailable."); },
+    });
+
+    assert.deepEqual(failure, { decision: "block", reason: "Unavailable." });
   }
 });
 
-test.test("writes the required JSON response for a stop hook", () => {
-  const hookFilePath = url.fileURLToPath(new URL("./hook.js", import.meta.url));
-  const hookProcessResult = childProcess.spawnSync(
-    process.execPath,
-    [hookFilePath],
-    {
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
-      },
-      input: JSON.stringify({
-        cwd: "/workspace",
-        hook_event_name: "Stop",
-        session_id: "codex-session-process",
-      }),
-    },
-  );
+test.test("never treats ordinary prompts or missing runtime context as setup", () => {
+  for (const missing of Object.keys(environment)) {
+    let called = false;
+    const options = {
+      environment: { ...environment, [missing]: undefined },
+      runCommand() {
+        called = true;
 
-  assert.equal(hookProcessResult.status, 0);
-  assert.equal(hookProcessResult.stderr, "");
-  assert.equal(hookProcessResult.stdout, "{}\n");
+        return "";
+      },
+    };
+
+    assert.equal(runCodexHook({ ...input, prompt: " $treety-setup " }, options), undefined);
+    assert.deepEqual(runCodexHook({ ...input, prompt: "$treety-setup" }, options), {
+      decision: "block", reason: "$treety-setup must run inside a TreeTY terminal.",
+    });
+    assert.equal(called, false);
+  }
+
+  const options = { environment, runCommand() { throw new Error("Offline"); } };
+
+  assert.equal(runCodexHook(input, options), undefined);
+  assert.deepEqual(runCodexHook({ ...input, hook_event_name: "Stop" }, options), {});
+});
+
+test.test("loads the command hooks and writes the required stop JSON", () => {
+  const hooks = JSON.parse(fs.readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")).hooks;
+
+  for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "Interrupt", "SessionEnd", "PreCompact", "PostCompact"]) {
+    assert.equal(hooks[event][0].hooks[0].command, 'exec node "${PLUGIN_ROOT}/src/hook.js"');
+  }
+
+  const hookFilePath = url.fileURLToPath(new URL("./hook.js", import.meta.url));
+  const hookResult = childProcess.spawnSync(process.execPath, [hookFilePath], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH },
+    input: JSON.stringify({ ...input, hook_event_name: "Stop" }),
+  });
+
+  assert.equal(hookResult.status, 0);
+  assert.equal(hookResult.stderr, "");
+  assert.equal(hookResult.stdout, "{}\n");
 });

@@ -111,6 +111,25 @@ treety remove --node "$NODE_ID" --yes --json
 
 A successful mutation prints one JSON object to stdout. Errors still print `TreeTY: <message>` to stderr and exit with status 1. `--json` does not bypass `remove --yes` or `init --force` confirmation requirements.
 
+## Link a terminal integration
+
+An integration can use a single CLI invocation per lifecycle event. Use a stable key under `metadata.integrations`, the application's session ID as `--reporter`, and the long-lived process ID as `--pid`. Omit `--pid` only when the application launches the CLI directly. The current TreeTY terminal supplies its node, configuration file, and host session ID.
+
+```sh
+treety integration example link --reporter task-1 --pid 12345 --cwd "$PWD" --features resume,activity -- tool resume task-1
+treety integration example start --reporter task-1 --pid 12345 --cwd "$PWD" -- tool resume task-1
+treety integration example busy --reporter task-1 --pid 12345
+treety integration example complete --reporter task-1 --pid 12345
+treety integration example end --reporter task-1 --pid 12345
+treety integration example unlink --reporter task-1 --pid 12345 -- tool resume task-1
+```
+
+`link` sets `metadata.integrations.example` fields `sessionId` and `features`. The default selects resume, activity, and attention. Supply a complete, nonempty comma-separated selection to replace it. Omitted features leave the corresponding settings and unrelated reporters alone. Pass the expected resume command on link and unlink even if resume is disabled. Only a link with resume enabled sets startup and working directory. Unlink removes that link's fields and clears an exact matching startup command only while resume is selected.
+
+A launcher can supply `{"sessionId":"task-1","features":["activity"]}` at that metadata key directly. Each event checks the current link and host session. With resume explicitly selected, `start` can fill an empty startup command for future launches. Existing commands and working directories survive startup. A missing feature list enables both signals for existing links. Empty, duplicate, or unknown features disable reports.
+
+`start` registers the selected signals. `busy` begins work and clears attention if enabled. `complete` returns to idle and sets attention if enabled. Use `idle` to settle interrupted work without setting attention. `end` retires the matching process's reports and keeps the saved link. Delayed completions can't replace another process's registration.
+
 ## Report terminal activity
 
 Inside a terminal whose host registers runtime sessions, an integration can report work with its own reporter ID and process ID:

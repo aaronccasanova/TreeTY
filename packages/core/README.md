@@ -49,3 +49,7 @@ Both reporting APIs acquire the config lock before the state lock so metadata gu
 Terminal configuration also accepts `activityAnimation?: boolean` as a per-terminal visual preference.
 
 Upgrade the core, CLI, host adapter, and reporting integrations together. Older readers can discard the independent attention reporter during a state write. The bundled VS Code CLI stays aligned with its extension.
+
+## Report integration events
+
+Use `reportTerminalIntegrationEvent` for integrations with a saved session ID and selectable resume, activity, and attention features. Pass a stable integration key, the host session ID, the application session ID as the reporter ID, and its process ID. TreeTY checks the live terminal, metadata, and current reporter while holding the configuration and state locks. Each file is replaced atomically. The two writes can fail independently. See [the CLI examples](../cli/README.md#link-a-terminal-integration) for the lifecycle and metadata format.

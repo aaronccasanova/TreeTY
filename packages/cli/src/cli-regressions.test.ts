@@ -22,7 +22,7 @@ test.test("command help is scoped, supports aliases, and needs no configuration"
   const cliFixture = await createCliFixture(testContext);
 
   for (const commandName of [
-    "init", "list", "add", "rename", "show", "configure", "metadata", "activity",
+    "init", "list", "add", "rename", "show", "configure", "metadata", "integration", "activity",
     "attention", "uri", "current", "move", "remove", "config", "version", "ls", "rm",
   ]) {
     assert.equal(await runCli([commandName, "--help"], cliFixture.runCliOptions), 0);
@@ -451,6 +451,202 @@ test.test("the executable preserves stdout, stderr, exit codes, and quoted empty
   assert.match(cliProcessResult.stderr, /^TreeTY: A node ID cannot be empty\.\n$/);
   assert.equal(await fs.readFile(cliFixture.treeConfigFilePath, "utf8"), treeConfigFileContent);
 });
+
+test.test("metadata controls all seven feature combinations without changing a custom launcher", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+
+  for (let mask = 1; mask < 8; mask++) {
+    const features = ["resume", "activity", "attention"].filter((feature, index) => mask & (1 << index));
+    const metadata = { integrations: { example: { sessionId: "current", features } } };
+
+    await fixture.run("configure", "--metadata", JSON.stringify(metadata), "--cwd", "/custom", "--", "launcher");
+    await fixture.run("attention", "set");
+
+    const terminal = await fixture.readTerminal();
+
+    await fixture.report("start", "--cwd", "/different", ...fixture.resume);
+    await fixture.report("busy");
+
+    const busy = await fixture.readState();
+    const session = busy.sessions!["host-session"]!;
+
+    assert.equal(session.activity?.state, features.includes("activity") ? "busy" : undefined);
+    assert.equal(Boolean(session.attentionReporter), features.includes("attention") && !features.includes("activity"));
+    assert.equal(Boolean(busy.needsAttention), !features.includes("attention"));
+
+    if (session.activity) assert.equal(session.activity.metadataPath, "/integrations/example/sessionId");
+
+    await fixture.report("idle");
+    assert.equal(Boolean((await fixture.readState()).needsAttention), !features.includes("attention"));
+
+    await fixture.run("attention", "clear");
+    await fixture.report("busy");
+    await fixture.report("complete");
+
+    const complete = await fixture.readState();
+
+    assert.equal(Boolean(complete.needsAttention), features.includes("attention"));
+    assert.equal(complete.sessions!["host-session"]?.activity?.state, features.includes("activity") ? "idle" : undefined);
+
+    await fixture.report("end");
+    assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
+    assert.deepEqual(await fixture.readTerminal(), terminal);
+  }
+});
+
+test.test("metadata resume fills an empty command only for a matching explicit selection", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+
+  for (const features of [undefined, [], ["resume", "resume"], ["unknown"], null, "activity", ["activity"]]) {
+    const metadata = { integrations: { example: { sessionId: "current", features } } };
+
+    await fixture.run("metadata", "set", JSON.stringify(metadata));
+    await fixture.report("start", "--cwd", "/work", ...fixture.resume);
+    assert.equal((await fixture.readTerminal()).command, undefined);
+
+    const session = (await fixture.readState()).sessions!["host-session"]!;
+
+    assert.equal(Boolean(session.activity), features === undefined || features?.[0] === "activity");
+    await fixture.report("end");
+  }
+
+  await fixture.run("metadata", "set", '{"integrations":{"example":{"sessionId":"other","features":["resume"]}}}');
+  await fixture.report("start", "--cwd", "/work", ...fixture.resume);
+  assert.equal((await fixture.readTerminal()).command, undefined);
+
+  await fixture.run("metadata", "set-path", "/integrations/example/sessionId", '"current"');
+  await fixture.report("start", "--cwd", "/work", ...fixture.resume);
+  const terminal = await fixture.readTerminal();
+
+  assert.deepEqual(terminal.command, { executable: "tool", args: ["resume", "current"] });
+  assert.equal(terminal.cwd, "/work");
+  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
+});
+
+test.test("link and unlink preserve other settings, independent signals, and unowned commands", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+  const independent = ["--reporter", "independent", "--pid", "321"];
+  const metadata = { owner: "team", integrations: { example: { extra: true }, other: { sessionId: "other" } } };
+
+  await fixture.run("metadata", "set", JSON.stringify(metadata));
+  await fixture.run("activity", "register", ...independent);
+  await fixture.run("activity", "busy", ...independent);
+  await fixture.report("link", "--cwd", "/work", "--features", "attention", ...fixture.resume);
+  await fixture.report("busy");
+  await fixture.report("complete");
+  await fixture.report("unlink", ...fixture.resume);
+
+  assert.deepEqual((await fixture.readTerminal()).metadata, metadata);
+  assert.equal((await fixture.readState()).sessions!["host-session"]?.activity?.state, "busy");
+  assert.equal((await fixture.readState()).needsAttention, true);
+
+  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
+  await fixture.report("link", "--cwd", "/elsewhere", "--features", "activity", ...fixture.resume);
+  await fixture.report("unlink", ...fixture.resume);
+
+  assert.equal((await fixture.readTerminal()).cwd, "/work");
+  assert.equal((await fixture.readTerminal()).command?.executable, "tool");
+
+  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
+  await fixture.run("configure", "--", "custom");
+  await fixture.report("unlink", ...fixture.resume);
+  assert.equal((await fixture.readTerminal()).command?.executable, "custom");
+
+  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
+  await fixture.report("unlink", ...fixture.resume);
+  await fixture.report("unlink", ...fixture.resume);
+  assert.equal((await fixture.readTerminal()).command, undefined);
+  assert.equal((await fixture.readState()).needsAttention, true);
+});
+
+test.test("stale callbacks cannot revive or replace reporters, change marks, or unlink a new session", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+
+  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
+  await fixture.report("busy");
+  await fixture.report("end");
+  await fixture.report("complete");
+  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
+  assert.equal((await fixture.readState()).needsAttention, undefined);
+
+  await fixture.report("start");
+  await fixture.report("busy");
+  await fixture.run("metadata", "set-path", "/integrations/example/features", '["attention"]');
+  await fixture.run("integration", "example", "start", "--reporter", "current", "--pid", "222");
+  await fixture.report("complete");
+  await fixture.report("end");
+
+  const replacement = await fixture.readState();
+
+  assert.equal(replacement.sessions!["host-session"]?.activity, undefined);
+  assert.equal(replacement.sessions!["host-session"]?.attentionReporter?.processId, 222);
+  assert.equal(replacement.needsAttention, undefined);
+
+  await fixture.run("metadata", "set-path", "/integrations/example/sessionId", '"replacement"');
+  const terminal = await fixture.readTerminal();
+
+  await fixture.report("busy");
+  await fixture.report("complete");
+  await fixture.reject("integration", "example", "unlink", ...fixture.reporter, ...fixture.resume);
+
+  assert.deepEqual(await fixture.readTerminal(), terminal);
+  assert.deepEqual(await fixture.readState(), replacement);
+});
+
+test.test("invalid features, incompatible metadata, and stale host sessions fail before linking", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+  const link = ["integration", "example", "link", ...fixture.reporter, "--cwd", "/work"];
+  const initialTerminal = await fixture.readTerminal();
+
+  for (const features of ["", "activity,activity", "unknown", "resume,", "resume,other"]) {
+    await fixture.reject(...link, "--features", features, ...fixture.resume);
+  }
+
+  await fixture.reject(...link, "--features", "resume", "--features", "activity", ...fixture.resume);
+  await fixture.reject(...link, "--session", "retired", ...fixture.resume);
+  assert.deepEqual(await fixture.readTerminal(), initialTerminal);
+
+  await fixture.run("metadata", "set", '{"integrations":"reserved"}');
+  await fixture.reject(...link, ...fixture.resume);
+  assert.deepEqual((await fixture.readTerminal()).metadata, { integrations: "reserved" });
+  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
+});
+
+async function createIntegrationFixture(testContext: test.TestContext) {
+  const fixture = await createCliFixture(testContext);
+  const reporter = ["--reporter", "current", "--pid", "111"];
+  const resume = ["--", "tool", "resume", "current"];
+
+  async function run(...commandArguments: string[]) {
+    const exitCode = await runCli(commandArguments, fixture.runCliOptions);
+
+    assert.equal(exitCode, 0, fixture.errors.at(-1));
+  }
+
+  await run("init");
+  await run("add", "terminal", "Shell", "--id", "shell");
+  await registerTreeNodeSession(fixture.treeConfigFilePath, "shell", "host-session");
+
+  return {
+    run,
+    reporter,
+    resume,
+    report: (action: string, ...options: string[]) => run("integration", "example", action, ...reporter, ...options),
+    async reject(...commandArguments: string[]) {
+      assert.equal(await runCli(commandArguments, fixture.runCliOptions), 1);
+    },
+    async readTerminal() {
+      const terminal = getTreeNode(await loadTreeConfigFile(fixture.treeConfigFilePath), "shell");
+
+      if (terminal?.kind !== "terminal") assert.fail("Missing terminal.");
+
+      return terminal;
+    },
+    async readState() {
+      return (await loadTreeStateFile(fixture.treeConfigFilePath)).nodes.shell!;
+    },
+  };
+}
 
 async function createCliFixture(testContext: test.TestContext) {
   const temporaryDirPath = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "treety-cli-regression-")));

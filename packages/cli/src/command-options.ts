@@ -51,6 +51,7 @@ const optionDefinitions: Record<string, OptionDefinition> = {
   "clear-restart-policy": { description: "Restore the inherited restart policy" },
   "clear-metadata": { description: "Remove node metadata" },
   "clear-command": { description: "Remove a terminal startup command" },
+  features: { valueName: "list", description: "Link a comma-separated selection of resume, activity, and attention" },
   reporter: { valueName: "id", description: "Identify the reporting integration instance" },
   pid: { valueName: "process-id", description: "PID of the process reporting work" },
   session: { valueName: "host-session-id", description: "Target a runtime session (defaults to TREETY_SESSION_ID)" },
@@ -139,6 +140,16 @@ const commandDefinitions: Record<string, CommandDefinition> = {
     ],
     optionNames: ["--config", "--global", "--node", "--json"],
     notes: "get always prints JSON. Mutation commands accept --json for a receipt.",
+  },
+  integration: {
+    usage: [
+      "integration <key> link --reporter <id> --cwd <path> [--features <list>] [options] -- <resume-command> [args...]",
+      "integration <key> unlink --reporter <id> [options] -- <resume-command> [args...]",
+      "integration <key> start --reporter <id> [options] [-- <resume-command> [args...]]",
+      "integration <key> <busy|idle|complete|end> --reporter <id> [options]",
+    ],
+    optionNames: ["--config", "--global", "--node", "--session", "--reporter", "--pid", "--cwd", "--features"],
+    notes: "Use the same long-lived --pid for all events. Defaults to the parent process when invoked directly.",
   },
   activity: {
     usage: ["activity <register|busy|idle|unregister> --reporter <id> --pid <pid> [options]"],
