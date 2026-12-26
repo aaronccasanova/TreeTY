@@ -1,3 +1,5 @@
+import { runTerminalEvent } from "./terminal.js";
+
 const idleDelayMs = 1000;
 
 export function register(on) {
@@ -219,16 +221,13 @@ async function getSessionStatus($) {
 
 async function runTreeTY($, action, eventSessionId, features) {
   try {
-    if (
-      !(await $.env.get("TREETY_CONFIG_FILE")) ||
-      !(await $.env.get("TREETY_NODE_ID")) ||
-      !(await $.env.get("TREETY_SESSION_ID"))
-    ) {
+    const hostSessionId = await $.env.get("TREETY_SESSION_ID");
+
+    if (!hostSessionId || !(await $.env.get("TREETY_CONFIG_FILE")) || !(await $.env.get("TREETY_NODE_ID"))) {
       return { success: false, text: "Run this command in a TreeTY terminal." };
     }
 
     const sessionId = eventSessionId ?? await $.session.id();
-    const command = ["treety", "integration", "claude", action, "--reporter", sessionId];
 
     let hookEnvironment;
 
@@ -238,23 +237,32 @@ async function runTreeTY($, action, eventSessionId, features) {
       // Older Claude Code versions lack hookEnv. The CLI uses its parent PID.
     }
 
-    if (hookEnvironment?.CLAUDE_PID) command.push("--pid", hookEnvironment.CLAUDE_PID);
+    const text = await runTerminalEvent({
+      key: "claude",
+      sessionId,
+      hostSessionId,
+      processId: hookEnvironment?.CLAUDE_PID || "parent",
+      action,
+      command: ["claude", "--resume", sessionId],
+      cwd: action === "start" || action === "link" ? await $.session.cwd() : "",
+      features,
+      async runCommand(commandArguments) {
+        let commandResult;
 
-    if (action === "start" || action === "link") command.push("--cwd", await $.session.cwd());
-    if (features) command.push("--features", features);
+        try {
+          commandResult = await $.process.run(["treety", ...commandArguments], { timeoutMs: 3000 });
+        } catch {
+          throw new Error("Couldn't reach TreeTY. Check that the current treety CLI is on PATH.");
+        }
 
-    if (action === "start" || action === "link" || action === "unlink") {
-      command.push("--", "claude", "--resume", sessionId);
-    }
+        if (commandResult.exitCode !== 0) throw new Error(commandResult.stderr.trim() || "TreeTY command failed.");
 
-    const commandResult = await $.process.run(command, { timeoutMs: 3000 });
+        return commandResult.stdout;
+      },
+    });
 
-    if (commandResult.exitCode !== 0) {
-      return { success: false, text: commandResult.stderr.trim() || "TreeTY command failed." };
-    }
-
-    return { success: true, text: commandResult.stdout.trim() };
-  } catch {
-    return { success: false, text: "Couldn't reach TreeTY. Check that the current treety CLI is on PATH." };
+    return { success: true, text };
+  } catch (error) {
+    return { success: false, text: error?.message || "TreeTY command failed." };
   }
 }

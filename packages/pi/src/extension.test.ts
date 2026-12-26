@@ -28,6 +28,7 @@ interface ExtensionHarnessOptions {
 }
 
 const piSessionId = "pi-session-123";
+const showCommand = ["treety", "show", "--revision"];
 const metadataReadCommand = ["treety", "metadata", "get"];
 const allFeatures = ["resume", "activity", "attention"];
 const resumeCommand = { executable: "pi", args: ["--session", piSessionId] };
@@ -58,10 +59,10 @@ for (const commandName of ["treety-link", "treety-setup", "treety_link"]) {
         "metadata", "show", "configure",
       ]);
       assert.deepEqual(extensionHarness.treeTYCommands.slice(3), [
-        getActivityCommand("register"),
-        getActivityCommand("busy"),
-        getActivityCommand("idle", "set"),
-        getActivityCommand("idle", "set"),
+        getReportCommand("register", "register"),
+        getReportCommand("busy", "clear"),
+        getReportCommand("idle", "set"),
+        getReportCommand("idle", "set"),
       ]);
       assert.equal(extensionHarness.notifications.length, commandName === "treety_link" ? 0 : 1);
     });
@@ -91,21 +92,13 @@ for (const features of [
       const expectedReports: string[][] = [];
       const expectedCleanup: string[][] = [];
 
-      if (hasActivity) {
-        const busy = getActivityCommand("busy", hasAttention ? undefined : "preserve");
-        const idle = getActivityCommand("idle", hasAttention ? "set" : undefined);
+      if (hasActivity || hasAttention) {
+        const register = getReportCommand(hasActivity ? "register" : undefined, hasAttention ? "register" : undefined);
+        const busy = getReportCommand(hasActivity ? "busy" : undefined, hasAttention ? "clear" : undefined);
+        const idle = getReportCommand(hasActivity ? "idle" : undefined, hasAttention ? "set" : undefined);
 
-        expectedReports.push(getActivityCommand("register"), busy, idle, busy, idle);
-        expectedCleanup.push(getActivityCommand("unregister"));
-      } else if (hasAttention) {
-        expectedReports.push(
-          getAttentionReportCommand("register"),
-          getAttentionReportCommand("clear"),
-          getAttentionReportCommand("set"),
-          getAttentionReportCommand("clear"),
-          getAttentionReportCommand("set"),
-        );
-        expectedCleanup.push(getAttentionReportCommand("unregister"));
+        expectedReports.push(register, busy, idle, busy, idle);
+        expectedCleanup.push(getReportCommand(hasActivity ? "unregister" : undefined, hasAttention ? "unregister" : undefined));
       }
 
       await withTreeTYExtension({ node }, async (extensionHarness) => {
@@ -171,25 +164,25 @@ test.test("relinking replaces the feature selection and retires an unused report
     assert.deepEqual(node.command, resumeCommand);
     assert.equal(node.cwd, "/workspace/main");
     assert.ok(!extensionHarness.treeTYCommands.some((command) => command.includes("--clear-command")));
-    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getActivityCommand("register"));
+    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getReportCommand("register", "unregister"));
 
     await extensionHarness.invokeTool("treety_link", { features: ["resume"] });
     await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(node.command, resumeCommand);
-    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getActivityCommand("unregister"));
+    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getReportCommand("unregister"));
 
     await extensionHarness.invokeCommand("treety-link");
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(extensionHarness.getReporterCommands().slice(-2), [
-      getActivityCommand("register"), getActivityCommand("idle", "set"),
+      getReportCommand("register", "register"), getReportCommand("idle", "set"),
     ]);
   });
 });
 
-test.test("switching between activity and attention retires the previous kind of reporter", async () => {
+test.test("switching signals registers and retires them in one report", async () => {
   await withTreeTYExtension({}, async (extensionHarness) => {
     await extensionHarness.invokeCommand("treety-link", "--features activity");
     await extensionHarness.invokeTool("treety_link", { features: ["attention"] });
@@ -200,15 +193,35 @@ test.test("switching between activity and attention retires the previous kind of
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("unregister"),
-      getAttentionReportCommand("register"),
-      getAttentionReportCommand("clear"),
-      getAttentionReportCommand("set"),
-      getAttentionReportCommand("unregister"),
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("idle", "set"),
+      getReportCommand("register"),
+      getReportCommand("unregister", "register"),
+      getReportCommand(undefined, "clear"),
+      getReportCommand(undefined, "set"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("idle", "set"),
+    ]);
+  });
+});
+
+test.test("switching to attention during a blocking prompt marks the question until work resumes", async () => {
+  await withTreeTYExtension({}, async (extensionHarness) => {
+    await extensionHarness.invokeCommand("treety-link", "--features activity");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.invokeCommand("treety-link", "--features attention");
+    await extensionHarness.emitEvent("ui_prompt_end");
+    await extensionHarness.emitEvent("agent_settled", { aborted: true });
+    await extensionHarness.emitEvent("session_shutdown");
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getReportCommand("register"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
+      getReportCommand("unregister", "register"),
+      getReportCommand(undefined, "set"),
+      getReportCommand(undefined, "clear"),
+      getReportCommand(undefined, "unregister"),
     ]);
   });
 });
@@ -224,13 +237,13 @@ test.test("activity-only reports preserve attention mid-run, after a prompt, and
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("idle"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("idle"),
+      getReportCommand("register"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
+      getReportCommand("busy"),
+      getReportCommand("busy"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
     ]);
   });
 });
@@ -244,7 +257,7 @@ test.test("failed same-session registration retires busy activity and keeps the 
 
   await withTreeTYExtension({
     node,
-    executeCommand: async (commandArguments) => failRegistration && commandArguments[1] === "register"
+    executeCommand: async (commandArguments) => failRegistration && commandArguments[2] === "register"
       ? { code: 1, stderr: "registration failed", stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
@@ -258,10 +271,10 @@ test.test("failed same-session registration retires busy activity and keeps the 
 
     assert.deepEqual(node.metadata, { integrations: { pi: { sessionId: piSessionId, features: ["activity"] } } });
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("register"),
-      getActivityCommand("unregister"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("register", "unregister"),
+      getReportCommand("unregister", "unregister"),
     ]);
 
     await extensionHarness.invokeCommand("treety-link", "--features activity");
@@ -269,16 +282,16 @@ test.test("failed same-session registration retires busy activity and keeps the 
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(extensionHarness.getReporterCommands().slice(4), [
-      getActivityCommand("register"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("idle"),
+      getReportCommand("register"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
     ]);
   });
 });
 
 test.test("a failed first registration does not attempt to remove an existing reporter", async () => {
   await withTreeTYExtension({
-    executeCommand: async (commandArguments) => commandArguments[1] === "register"
+    executeCommand: async (commandArguments) => commandArguments[2] === "register"
       ? { code: 1, stderr: "registration failed", stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
@@ -286,7 +299,7 @@ test.test("a failed first registration does not attempt to remove an existing re
     await extensionHarness.emitEvent("agent_settled");
     await extensionHarness.emitEvent("session_shutdown");
 
-    assert.deepEqual(extensionHarness.getReporterCommands(), [getActivityCommand("register")]);
+    assert.deepEqual(extensionHarness.getReporterCommands(), [getReportCommand("register")]);
   });
 });
 
@@ -295,8 +308,8 @@ test.test("failed relink cleanup preserves the registration error and retries on
 
   await withTreeTYExtension({
     node: createLinkedNode(),
-    executeCommand: async (commandArguments) => failReports && commandArguments[0] === "activity"
-      ? { code: 1, stderr: `${commandArguments[1]} failed`, stdout: "" }
+    executeCommand: async (commandArguments) => failReports && commandArguments[0] === "report"
+      ? { code: 1, stderr: `${commandArguments[2]} failed`, stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
     await extensionHarness.emitEvent("session_start");
@@ -310,11 +323,11 @@ test.test("failed relink cleanup preserves the registration error and retries on
     await extensionHarness.emitEvent("session_shutdown");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("register"),
-      getActivityCommand("unregister"),
-      getActivityCommand("unregister"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("register", "unregister"),
+      getReportCommand("unregister", "unregister"),
+      getReportCommand("unregister", "unregister"),
     ]);
   });
 });
@@ -324,7 +337,7 @@ test.test("retrying a resume-only link retires the reporter after a failed unreg
 
   await withTreeTYExtension({
     node: createLinkedNode(),
-    executeCommand: async (commandArguments) => failUnregister && commandArguments[1] === "unregister"
+    executeCommand: async (commandArguments) => failUnregister && commandArguments[2] === "unregister"
       ? { code: 1, stderr: "state locked", stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
@@ -339,19 +352,19 @@ test.test("retrying a resume-only link retires the reporter after a failed unreg
     await extensionHarness.emitEvent("session_shutdown");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("unregister"),
-      getActivityCommand("unregister"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("unregister", "unregister"),
+      getReportCommand("unregister", "unregister"),
     ]);
   });
 });
 
-test.test("a failed attention cleanup can be retried without old callbacks or a premature activity reporter", async () => {
+test.test("a failed switch retries the old registration cleanup and blocks stale callbacks", async () => {
   let failUnregister = true;
 
   await withTreeTYExtension({
-    executeCommand: async (commandArguments) => failUnregister && commandArguments[2] === "unregister"
+    executeCommand: async (commandArguments) => failUnregister && commandArguments.includes("unregister")
       ? { code: 1, stderr: "state locked", stdout: "" }
       : undefined,
   }, async (extensionHarness) => {
@@ -363,10 +376,10 @@ test.test("a failed attention cleanup can be retried without old callbacks or a 
     await extensionHarness.invokeCommand("treety-link", "--features activity");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getAttentionReportCommand("register"),
-      getAttentionReportCommand("unregister"),
-      getAttentionReportCommand("unregister"),
-      getActivityCommand("register"),
+      getReportCommand(undefined, "register"),
+      getReportCommand("register", "unregister"),
+      getReportCommand(undefined, "unregister"),
+      getReportCommand("register", "unregister"),
     ]);
   });
 });
@@ -381,7 +394,7 @@ test.test("dropping a reporter during a prompt does not suppress later work", as
     await extensionHarness.invokeCommand("treety-link", "--features activity");
     await extensionHarness.emitEvent("agent_start");
 
-    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getActivityCommand("busy", "preserve"));
+    assert.deepEqual(extensionHarness.getReporterCommands().at(-1), getReportCommand("busy"));
   });
 });
 
@@ -433,10 +446,10 @@ test.test("attention-only links mark blocking prompts and clear them when work r
     await extensionHarness.emitEvent("agent_settled", { aborted: true });
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getAttentionReportCommand("register"),
-      getAttentionReportCommand("clear"),
-      getAttentionReportCommand("set"),
-      getAttentionReportCommand("clear"),
+      getReportCommand(undefined, "register"),
+      getReportCommand(undefined, "clear"),
+      getReportCommand(undefined, "set"),
+      getReportCommand(undefined, "clear"),
     ]);
   });
 });
@@ -454,7 +467,7 @@ test.test("repeated unlink preserves a matching startup command owned by an exte
     assert.equal(node.cwd, "/workspace/main");
     assert.deepEqual(node.metadata, { owner: "platform", integrations: { pi: {} } });
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"), getActivityCommand("unregister"),
+      getReportCommand("register"), getReportCommand("unregister"),
     ]);
   });
 });
@@ -536,7 +549,7 @@ test.test("a failed metadata read suspends reporting until this session reloads 
       : undefined,
   }, async (extensionHarness) => {
     await extensionHarness.emitEvent("session_start");
-    assert.deepEqual(extensionHarness.getReporterCommands(), [getActivityCommand("register")]);
+    assert.deepEqual(extensionHarness.getReporterCommands(), [getReportCommand("register", "register")]);
 
     failRead = true;
     await assert.rejects(extensionHarness.emitEvent("session_start", "reload"), /metadata unavailable/);
@@ -553,9 +566,9 @@ test.test("a failed metadata read suspends reporting until this session reloads 
     await extensionHarness.emitEvent("agent_settled");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("idle"),
+      getReportCommand("register"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
     ]);
   });
 });
@@ -574,9 +587,9 @@ test.test("reads current metadata for startup, reload, and resume", async () => 
       extensionHarness.treeTYCommands,
       Array.from({ length: 3 }, () => [
         metadataReadCommand,
-        getActivityCommand("register"),
-        getActivityCommand("busy"),
-        getActivityCommand("idle", "set"),
+        getReportCommand("register", "register"),
+        getReportCommand("busy", "clear"),
+        getReportCommand("idle", "set"),
       ]).flat(),
     );
 
@@ -585,7 +598,7 @@ test.test("reads current metadata for startup, reload, and resume", async () => 
     await extensionHarness.emitEvent("session_start", "resume");
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.getReporterCommands(), [getActivityCommand("unregister")]);
+    assert.deepEqual(extensionHarness.getReporterCommands(), [getReportCommand("unregister", "unregister")]);
     assert.ok(extensionHarness.treeTYCommands.some((command) => command[1] === "metadata"));
   });
 });
@@ -609,15 +622,35 @@ test.test("a rejected configuration leaves the existing link and reporter intact
 
     assert.deepEqual(node, originalNode);
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"), getActivityCommand("idle", "set"),
+      getReportCommand("register", "register"), getReportCommand("idle", "set"),
     ]);
     assert.deepEqual(extensionHarness.notifications, []);
   });
 });
 
+test.test("link and unlink keep the environment and unrelated metadata out of command arguments", async () => {
+  const node = createLinkedNode();
+
+  node.env = { SECRET: "private-environment" };
+  node.metadata = {
+    owner: "private-owner",
+    integrations: { other: { sessionId: "private-session" }, pi: { label: "keep" } },
+  };
+
+  const originalNode = structuredClone(node);
+
+  await withTreeTYExtension({ node }, async (extensionHarness) => {
+    await extensionHarness.invokeCommand("treety-link");
+    await extensionHarness.invokeCommand("treety-unlink");
+
+    assert.doesNotMatch(JSON.stringify(extensionHarness.treeTYCommands), /private-(environment|owner|session)/);
+    assert.deepEqual(node.env, originalNode.env);
+    assert.deepEqual(node.metadata, originalNode.metadata);
+  });
+});
+
 test.test("unlink removes only the session link and exact resume command once", async () => {
   const node = createLinkedNode();
-  const originalNodeContent = JSON.stringify(node);
   const expectedNode = structuredClone(node);
 
   delete expectedNode.command;
@@ -630,20 +663,15 @@ test.test("unlink removes only the session link and exact resume command once", 
     await extensionHarness.invokeCommand("treety-unlink");
 
     assert.deepEqual(node, expectedNode);
-    assert.deepEqual(extensionHarness.treeTYCommands[0], ["treety", "show"]);
+    assert.deepEqual(extensionHarness.treeTYCommands[0], showCommand);
 
     const configureCommand = extensionHarness.treeTYCommands[1]!;
 
-    assert.deepEqual(configureCommand.slice(0, 2), ["treety", "configure"]);
-    assert.equal(
-      configureCommand[configureCommand.indexOf("--if-node") + 1],
-      originalNodeContent,
-    );
-    assert.ok(configureCommand.includes("--clear-command"));
-    assert.deepEqual(
-      JSON.parse(configureCommand[configureCommand.indexOf("--metadata") + 1]!),
-      expectedNode.metadata,
-    );
+    assert.deepEqual(configureCommand, [
+      "treety", "configure", "--if-revision", "revision-1", "--session", "treety-session-123",
+      "--metadata-path", "/integrations/pi", "--metadata", JSON.stringify({ label: "keep this" }),
+      "--clear-command",
+    ]);
 
     await extensionHarness.invokeCommand("treety-unlink");
 
@@ -730,7 +758,7 @@ test.test("unlink refuses another session's metadata even when the command match
     await assert.rejects(extensionHarness.invokeCommand("treety-unlink"));
 
     assert.deepEqual(node, originalNode);
-    assert.deepEqual(extensionHarness.treeTYCommands, [["treety", "show"]]);
+    assert.deepEqual(extensionHarness.treeTYCommands, [showCommand]);
     assert.deepEqual(extensionHarness.notifications, []);
   });
 });
@@ -752,7 +780,7 @@ for (const failedCommand of ["show", "configure"]) {
 
       assert.deepEqual(node, originalNode);
       assert.deepEqual(extensionHarness.notifications, []);
-      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
     });
   });
 }
@@ -761,7 +789,10 @@ for (const nodeContent of [
   "not json",
   "null",
   "[]",
-  '{"kind":"group","id":"shell","children":[]}',
+  '{"node":{"kind":"group","id":"shell","children":[]},"revision":"revision-1"}',
+  '{"node":{"kind":"terminal"}}',
+  '{"node":{"kind":"terminal"},"revision":""}',
+  '{"node":{"kind":"terminal"},"revision":123}',
 ]) {
   test.test(`unlink refuses an invalid terminal snapshot: ${nodeContent}`, async () => {
     await withTreeTYExtension({
@@ -769,7 +800,7 @@ for (const nodeContent of [
     }, async (extensionHarness) => {
       await assert.rejects(extensionHarness.invokeCommand("treety-unlink"));
 
-      assert.deepEqual(extensionHarness.treeTYCommands, [["treety", "show"]]);
+      assert.deepEqual(extensionHarness.treeTYCommands, [showCommand]);
       assert.deepEqual(extensionHarness.notifications, []);
     });
   });
@@ -800,7 +831,7 @@ test.test("lifecycle events cannot relink an unlinked session through stale laun
     await extensionHarness.invokeCommand("treety-link");
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
   });
 });
 
@@ -838,7 +869,7 @@ test.test("unlink waits for a pending lifecycle read and prevents later attentio
 
     assert.deepEqual(
       extensionHarness.treeTYCommands.map((command) => command[1]),
-      ["metadata", "activity", "show", "configure", "activity", "metadata"],
+      ["metadata", "report", "show", "configure", "report", "metadata"],
     );
   });
 });
@@ -873,16 +904,16 @@ test.test("keeps retries, tools, and automatic compaction busy until the full ru
     await extensionHarness.emitEvent("agent_end");
 
     assert.deepEqual(extensionHarness.treeTYCommands.slice(1), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("busy"),
-      getActivityCommand("busy"),
-      getActivityCommand("busy"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("busy", "clear"),
     ]);
 
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
   });
 });
 
@@ -896,9 +927,9 @@ for (const eventName of ["session_compact", "session_compact_failed"] as const) 
       });
 
       assert.deepEqual(extensionHarness.treeTYCommands.slice(1), [
-        getActivityCommand("register"),
-        getActivityCommand("busy"),
-        getActivityCommand("idle", eventName === "session_compact" ? "set" : undefined),
+        getReportCommand("register", "register"),
+        getReportCommand("busy", "clear"),
+        getReportCommand("idle", eventName === "session_compact" ? "set" : undefined),
       ]);
     });
   });
@@ -911,7 +942,7 @@ test.test("manual compaction failure cannot idle a new run started by an earlier
     await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("session_compact_failed", { reason: "manual", isIdle: false });
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("busy"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("busy", "clear"));
   });
 });
 
@@ -921,16 +952,16 @@ test.test("an interrupted run returns to idle without marking completion or idli
     await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("agent_settled", { aborted: true, isIdle: false });
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("busy"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("busy", "clear"));
 
     await extensionHarness.emitEvent("agent_settled", { aborted: true });
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle"));
 
     await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("agent_settled", { aborted: false });
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
   });
 });
 
@@ -946,11 +977,11 @@ test.test("only a blocking prompt during work requests attention and resumes bus
     await extensionHarness.emitEvent("ui_prompt_end");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("idle", "set"),
-      getActivityCommand("busy"),
-      getActivityCommand("idle", "set"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("idle", "set"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("idle", "set"),
     ]);
   });
 });
@@ -965,10 +996,10 @@ for (const aborted of [true, false]) {
       await extensionHarness.emitEvent("ui_prompt_end");
 
       assert.deepEqual(extensionHarness.getReporterCommands(), [
-        getActivityCommand("register"),
-        getActivityCommand("busy"),
-        getActivityCommand("idle", "set"),
-        getActivityCommand("idle", aborted ? "clear" : "set"),
+        getReportCommand("register", "register"),
+        getReportCommand("busy", "clear"),
+        getReportCommand("idle", "set"),
+        getReportCommand("idle", aborted ? "clear" : "set"),
       ]);
     });
   });
@@ -983,10 +1014,10 @@ test.test("an activity-only interruption during a prompt preserves manual attent
     await extensionHarness.emitEvent("ui_prompt_end");
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy", "preserve"),
-      getActivityCommand("idle"),
-      getActivityCommand("idle"),
+      getReportCommand("register"),
+      getReportCommand("busy"),
+      getReportCommand("idle"),
+      getReportCommand("idle"),
     ]);
   });
 });
@@ -1002,8 +1033,8 @@ test.test("a local dialog queued before work starts cannot mark or suppress the 
     ]);
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
     ]);
   });
 });
@@ -1017,17 +1048,17 @@ test.test("a prompt that closes after work stops clears its mark without restart
     await extensionHarness.emitEvent("agent_settled", { aborted: true });
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
-      getActivityCommand("idle", "set"),
-      getActivityCommand("idle", "clear"),
-      getActivityCommand("idle"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
+      getReportCommand("idle", "set"),
+      getReportCommand("idle", "clear"),
+      getReportCommand("idle"),
     ]);
   });
 });
 
 for (const reason of ["quit", "reload", "new", "resume", "fork"]) {
-  test.test(`shutdown for ${reason} releases only its owned activity and disables later callbacks`, async () => {
+  test.test(`shutdown for ${reason} releases its registered signals and disables later callbacks`, async () => {
     await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
       await extensionHarness.emitEvent("session_start");
       await extensionHarness.emitEvent("agent_start");
@@ -1037,9 +1068,9 @@ for (const reason of ["quit", "reload", "new", "resume", "fork"]) {
       await extensionHarness.emitEvent("session_shutdown", reason);
 
       assert.deepEqual(extensionHarness.treeTYCommands.slice(1), [
-        getActivityCommand("register"),
-        getActivityCommand("busy"),
-        getActivityCommand("unregister"),
+        getReportCommand("register", "register"),
+        getReportCommand("busy", "clear"),
+        getReportCommand("unregister", "unregister"),
       ]);
     });
   });
@@ -1051,8 +1082,8 @@ test.test("relinking during an active turn immediately publishes busy", async ()
     await extensionHarness.invokeCommand("treety-link");
 
     assert.deepEqual(extensionHarness.treeTYCommands.slice(-2), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
     ]);
   });
 });
@@ -1065,7 +1096,7 @@ test.test("events from a different Pi session cannot signal the linked session's
     await extensionHarness.emitEvent("agent_settled");
     await extensionHarness.emitEvent("session_shutdown");
 
-    assert.deepEqual(extensionHarness.treeTYCommands, [metadataReadCommand, getActivityCommand("register")]);
+    assert.deepEqual(extensionHarness.treeTYCommands, [metadataReadCommand, getReportCommand("register", "register")]);
   });
 });
 
@@ -1150,8 +1181,8 @@ test.test("link tool captures the invoking session before waiting for lifecycle 
       integrations: { pi: { sessionId: piSessionId, features: allFeatures } },
     });
     assert.deepEqual(extensionHarness.getReporterCommands(), [
-      getActivityCommand("register"),
-      getActivityCommand("busy"),
+      getReportCommand("register", "register"),
+      getReportCommand("busy", "clear"),
     ]);
     assert.deepEqual(extensionHarness.notifications, []);
   });
@@ -1181,7 +1212,7 @@ test.test("unlink tool removes resume and stops later signals while preserving t
 
     assert.deepEqual(node, expectedNode);
     assert.equal(extensionHarness.treeTYCommands.length, unlinkCommandCount);
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("unregister"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("unregister", "unregister"));
     assert.deepEqual(toolResult, {
       content: [{ type: "text", text: "Unlinked this Pi session. The terminal and saved conversation are preserved." }],
       details: undefined,
@@ -1197,7 +1228,7 @@ test.test("unlink tool removes resume and stops later signals while preserving t
     await extensionHarness.invokeTool("treety_link");
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
   });
 });
 
@@ -1226,7 +1257,7 @@ test.test("unlink tool refuses a foreign session and leaves the queue usable", a
     await assert.rejects(extensionHarness.invokeTool("treety_unlink"), /different Pi session/);
 
     assert.deepEqual(node, originalNode);
-    assert.deepEqual(extensionHarness.treeTYCommands, [["treety", "show"]]);
+    assert.deepEqual(extensionHarness.treeTYCommands, [showCommand]);
     assert.deepEqual(extensionHarness.notifications, []);
 
     extensionHarness.setSessionId("another-session");
@@ -1254,14 +1285,14 @@ for (const failedCommand of ["show", "configure"]) {
       await extensionHarness.emitEvent("agent_settled");
 
       assert.deepEqual(node, originalNode);
-      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
       assert.deepEqual(extensionHarness.notifications, []);
 
       commandShouldFail = false;
       await extensionHarness.invokeTool("treety_unlink");
       await extensionHarness.emitEvent("agent_settled");
 
-      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("unregister"));
+      assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("unregister", "unregister"));
     });
   });
 }
@@ -1285,7 +1316,7 @@ test.test("link tool reports command failure without enabling signals and can re
     await extensionHarness.invokeTool("treety_link");
     await extensionHarness.emitEvent("agent_settled");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getReportCommand("idle", "set"));
     assert.deepEqual(extensionHarness.notifications, []);
   });
 });
@@ -1303,25 +1334,19 @@ for (const toolName of ["treety_link", "treety_unlink"]) {
   });
 }
 
-function getAttentionReportCommand(action: "register" | "clear" | "set" | "unregister"): string[] {
-  return [
-    "treety", "attention", "report", action, "--reporter", piSessionId,
-    "--pid", String(process.pid), "--metadata-path", "/integrations/pi/sessionId",
-  ];
-}
-
-function getActivityCommand(
-  activity: "register" | "busy" | "idle" | "unregister",
-  attention?: "set" | "clear" | "preserve",
+function getReportCommand(
+  activity: "register" | "busy" | "idle" | "unregister" | undefined,
+  attention?: "register" | "clear" | "set" | "unregister",
 ): string[] {
-  const activityCommand = [
-    "treety", "activity", activity, "--reporter", piSessionId,
-    "--pid", String(process.pid), "--metadata-path", "/integrations/pi/sessionId",
+  const reportCommand = ["treety", "report"];
+
+  if (activity) reportCommand.push("--activity", activity);
+  if (attention) reportCommand.push("--attention", attention);
+
+  return [
+    ...reportCommand, "--reporter", piSessionId, "--pid", String(process.pid),
+    "--metadata-path", "/integrations/pi/sessionId",
   ];
-
-  if (attention) activityCommand.push("--attention", attention);
-
-  return activityCommand;
 }
 
 async function withTreeTYExtension(
@@ -1350,6 +1375,7 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
   const treeTYCommands: string[][] = [];
   const notifications: string[] = [];
   const node: TreeTYNode = options.node ?? { kind: "terminal", id: "shell", name: "Shell" };
+  let revision = 0;
   let currentSessionId = piSessionId;
   let isIdle = true;
 
@@ -1368,7 +1394,10 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
       if (commandResult) return commandResult;
 
       if (commandArguments[0] === "show") {
-        return { code: 0, stderr: "", stdout: JSON.stringify(node) };
+        assert.deepEqual([command, ...commandArguments], showCommand);
+        revision += 1;
+
+        return { code: 0, stderr: "", stdout: JSON.stringify({ node, revision: `revision-${revision}` }) };
       }
 
       if (commandArguments[0] === "metadata" && commandArguments[1] === "get") {
@@ -1376,17 +1405,16 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
       }
 
       if (commandArguments[0] === "configure") {
-        assert.ok(commandArguments.includes("--if-node"));
-        assert.deepEqual(
-          JSON.parse(commandArguments[commandArguments.indexOf("--if-node") + 1]!),
-          node,
-        );
+        assert.deepEqual(commandArguments.slice(1, 8), [
+          "--if-revision", `revision-${revision}`, "--session", "treety-session-123",
+          "--metadata-path", "/integrations/pi", "--metadata",
+        ]);
 
-        if (commandArguments.includes("--metadata")) {
-          node.metadata = JSON.parse(
-            commandArguments[commandArguments.indexOf("--metadata") + 1]!,
-          );
-        }
+        const metadata = (node.metadata ?? {}) as { integrations?: Record<string, unknown> };
+
+        metadata.integrations ??= {};
+        metadata.integrations.pi = JSON.parse(commandArguments[8]!);
+        node.metadata = metadata;
 
         if (commandArguments.includes("--cwd")) {
           node.cwd = commandArguments[commandArguments.indexOf("--cwd") + 1];
@@ -1415,9 +1443,7 @@ function createExtensionHarness(options: ExtensionHarnessOptions) {
   return {
     node,
     treeTYCommands,
-    getReporterCommands: () => treeTYCommands.filter((command) =>
-      command[1] === "activity" || command[1] === "attention",
-    ),
+    getReporterCommands: () => treeTYCommands.filter((command) => command[1] === "report"),
     notifications,
     registeredTools,
     setSessionId: (sessionId: string) => {

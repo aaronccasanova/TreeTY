@@ -57,9 +57,11 @@ interface PiTool {
   ): Promise<PiToolResult>;
 }
 
-type PiReporter =
-  | { kind: "activity"; sessionId: string; attention: boolean }
-  | { kind: "attention"; sessionId: string };
+interface PiReporter {
+  sessionId: string;
+  activity: boolean;
+  attention: boolean;
+}
 
 type PiReport = "register" | "unregister" | "busy" | "idle";
 
@@ -97,7 +99,8 @@ const treeTYConfigFileEnvironmentName = "TREETY_CONFIG_FILE";
 const treeTYNodeIdEnvironmentName = "TREETY_NODE_ID";
 const treeTYSessionIdEnvironmentName = "TREETY_SESSION_ID";
 const piLinkFeatures = ["resume", "activity", "attention"] as const;
-const piSessionMetadataPath = "/integrations/pi/sessionId";
+const piMetadataPath = "/integrations/pi";
+const piSessionMetadataPath = `${piMetadataPath}/sessionId`;
 
 export default function registerTreeTYExtension(
   extensionAPI: PiExtensionAPI,
@@ -129,13 +132,38 @@ export default function registerTreeTYExtension(
     });
   };
 
+  const reportPiEvent = async (
+    reporter: PiReporter,
+    event: PiReport,
+    idleAttention?: "set" | "clear",
+  ): Promise<void> => {
+    const reportArguments = ["report"];
+    const attention = event === "busy" ? "clear" : event === "idle" ? idleAttention : event;
+
+    // A feature change releases the old signal in the same write that claims the new one.
+    if (reporter.activity) reportArguments.push("--activity", event);
+    else if (event === "register" && registeredReporter?.activity) reportArguments.push("--activity", "unregister");
+
+    if (reporter.attention && attention) reportArguments.push("--attention", attention);
+    else if (event === "register" && registeredReporter?.attention) reportArguments.push("--attention", "unregister");
+
+    if (reportArguments.length === 1) return;
+
+    await runTreeTYCommand(extensionAPI, [
+      ...reportArguments,
+      "--reporter", reporter.sessionId,
+      "--pid", String(process.pid),
+      "--metadata-path", piSessionMetadataPath,
+    ]);
+  };
+
   const reportSettlement = (reporter: PiReporter, completed: boolean): Promise<void> => {
     // Prompt callbacks can arrive after settlement. Only clear attention we requested for a prompt.
     const interruptedAttention = uiPromptActive ? "clear" : undefined;
 
     uiPromptActive = false;
 
-    return reportPiEvent(extensionAPI, reporter, "idle", completed ? "set" : interruptedAttention);
+    return reportPiEvent(reporter, "idle", completed ? "set" : interruptedAttention);
   };
 
   const unregisterReporter = async (piSessionId: string): Promise<void> => {
@@ -144,7 +172,7 @@ export default function registerTreeTYExtension(
     // Stop callbacks immediately, but retain ownership for a retry if cleanup fails.
     reportingEnabled = false;
     uiPromptActive = false;
-    await reportPiEvent(extensionAPI, registeredReporter, "unregister");
+    await reportPiEvent(registeredReporter, "unregister");
     registeredReporter = undefined;
   };
 
@@ -156,17 +184,14 @@ export default function registerTreeTYExtension(
 
     reportingEnabled = false;
 
-    if (registeredReporter && (
-      registeredReporter.sessionId !== reporter?.sessionId ||
-      registeredReporter.kind !== reporter.kind
-    )) {
+    if (registeredReporter && registeredReporter.sessionId !== reporter?.sessionId) {
       await unregisterReporter(registeredReporter.sessionId);
     }
 
     if (!reporter) return;
 
     try {
-      await reportPiEvent(extensionAPI, reporter, "register");
+      await reportPiEvent(reporter, "register");
     } catch (registrationError) {
       // A failed relink can leave the previous registration busy with callbacks disabled.
       try {
@@ -178,12 +203,14 @@ export default function registerTreeTYExtension(
       throw registrationError;
     }
 
+    const promptNeedsAttention = uiPromptActive && reporter.attention && !registeredReporter?.attention;
+
     registeredReporter = reporter;
     reportingEnabled = true;
 
-    if (!extensionContext.isIdle() && !uiPromptActive) {
-      await reportPiEvent(extensionAPI, reporter, "busy");
-    }
+    if (extensionContext.isIdle()) return;
+    if (promptNeedsAttention) return reportPiEvent(reporter, "idle", "set");
+    if (!uiPromptActive) await reportPiEvent(reporter, "busy");
   };
 
   const linkSession = (
@@ -333,7 +360,7 @@ export default function registerTreeTYExtension(
     extensionAPI.on(eventName, (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
       if (uiPromptActive) return;
 
-      await reportPiEvent(extensionAPI, reporter, "busy");
+      await reportPiEvent(reporter, "busy");
     }));
   }
 
@@ -366,7 +393,7 @@ export default function registerTreeTYExtension(
     await runLinkedOperation(extensionContext, async (reporter) => {
       if (extensionContext.isIdle()) return;
 
-      await reportPiEvent(extensionAPI, reporter, "idle", "set");
+      await reportPiEvent(reporter, "idle", "set");
 
       uiPromptActive = true;
     });
@@ -377,9 +404,9 @@ export default function registerTreeTYExtension(
 
     uiPromptActive = false;
 
-    if (extensionContext.isIdle()) return reportPiEvent(extensionAPI, reporter, "idle", "clear");
+    if (extensionContext.isIdle()) return reportPiEvent(reporter, "idle", "clear");
 
-    await reportPiEvent(extensionAPI, reporter, "busy");
+    await reportPiEvent(reporter, "busy");
   }));
 
   extensionAPI.on("session_shutdown", (_event, extensionContext) => {
@@ -443,8 +470,15 @@ async function updatePiSessionLink(
   piSessionId: string,
   setup?: { features: PiLinkFeature[]; cwd: string },
 ): Promise<PiLinkUpdate> {
-  const treeTYNodeResult = await runTreeTYCommand(extensionAPI, ["show"]);
-  const treeTYNode: unknown = JSON.parse(treeTYNodeResult.stdout);
+  const hostSessionId = process.env[treeTYSessionIdEnvironmentName]!;
+  const treeTYNodeResult = await runTreeTYCommand(extensionAPI, ["show", "--revision"]);
+  const snapshot: unknown = JSON.parse(treeTYNodeResult.stdout);
+
+  if (!getValueIsRecord(snapshot) || typeof snapshot.revision !== "string" || !snapshot.revision) {
+    throw new Error("Linking and unlinking require a TreeTY node revision.");
+  }
+
+  const treeTYNode = snapshot.node;
 
   if (!getValueIsRecord(treeTYNode) || treeTYNode.kind !== "terminal") {
     throw new Error("Linking and unlinking require a TreeTY terminal leaf.");
@@ -478,15 +512,19 @@ async function updatePiSessionLink(
   if (setup) {
     piIntegration.sessionId = piSessionId;
     piIntegration.features = setup.features;
-    integrations.pi = piIntegration;
-    metadata.integrations = integrations;
   } else {
     delete piIntegration.sessionId;
     delete piIntegration.features;
   }
 
   // Change the metadata and optional launch settings together against the same snapshot.
-  const configureArguments = ["configure", "--if-node", treeTYNodeResult.stdout, "--metadata", JSON.stringify(metadata)];
+  const configureArguments = [
+    "configure",
+    "--if-revision", snapshot.revision,
+    "--session", hostSessionId,
+    "--metadata-path", piMetadataPath,
+    "--metadata", JSON.stringify(piIntegration),
+  ];
 
   if (setup?.features.includes("resume")) {
     configureArguments.push("--cwd", setup.cwd, "--", "pi", "--session", piSessionId);
@@ -510,45 +548,12 @@ function getEnvironmentIsTreeTY(environment: NodeJS.ProcessEnv): boolean {
 function getPiReporter(link: PiSessionLink | undefined): PiReporter | undefined {
   if (!link) return undefined;
 
+  const activity = link.features.includes("activity");
   const attention = link.features.includes("attention");
 
-  if (link.features.includes("activity")) return { kind: "activity", sessionId: link.sessionId, attention };
-  if (attention) return { kind: "attention", sessionId: link.sessionId };
+  if (!activity && !attention) return undefined;
 
-  return undefined;
-}
-
-async function reportPiEvent(
-  extensionAPI: PiExtensionAPI,
-  reporter: PiReporter,
-  event: PiReport,
-  idleAttention?: "set" | "clear",
-): Promise<void> {
-  const reporterArguments = [
-    "--reporter",
-    reporter.sessionId,
-    "--pid",
-    String(process.pid),
-    "--metadata-path",
-    piSessionMetadataPath,
-  ];
-
-  if (reporter.kind === "attention") {
-    const action = event === "busy" ? "clear" : event === "idle" ? idleAttention : event;
-
-    if (!action) return;
-
-    await runTreeTYCommand(extensionAPI, ["attention", "report", action, ...reporterArguments]);
-
-    return;
-  }
-
-  const activityArguments = ["activity", event, ...reporterArguments];
-
-  if (event === "busy" && !reporter.attention) activityArguments.push("--attention", "preserve");
-  if (idleAttention && reporter.attention) activityArguments.push("--attention", idleAttention);
-
-  await runTreeTYCommand(extensionAPI, activityArguments);
+  return { sessionId: link.sessionId, activity, attention };
 }
 
 async function getTreeTYNodeMetadataContent(

@@ -1,35 +1,32 @@
 #!/usr/bin/env node
 
 import * as os from "node:os";
-import * as util from "node:util";
 
 import {
   addTreeGroup,
   addTreeTerminal,
   clearTreeNodeMetadataPath,
+  configureTreeNodeFile,
   createEmptyTreeConfig,
   getTreeNode,
+  getTreeNodeRevision,
   JsonValue,
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
-  reportTerminalIntegrationEvent,
-  reportTreeNodeAttention,
+  reportTreeNodeState,
   RestartPolicy,
-  SetTreeNodeActivityOptions,
   TerminalEnvironment,
-  TerminalIntegrationEvent,
   TreeConfig,
-  TreeNodeReporter,
   TreeNodeConfig,
   TreeNodeDefaults,
+  TreeNodeReport,
   UpdateTreeNodeOptions,
   treeTYConfigSourceEnvironmentName,
   treeTYNodeIdEnvironmentName,
   treeTYSessionIdEnvironmentName,
   treeTYSessionUriEnvironmentName,
   setTreeNodeAttentionWithResult,
-  setTreeNodeActivity,
   setTreeNodeMetadataPath,
   updateTreeNode,
 } from "@treety/core";
@@ -93,12 +90,7 @@ export async function runCli(
         ? parsedCommandArguments.commandArguments[1]
         : commandName;
 
-      const helpSubcommand = parsedCommandArguments.commandArguments[commandName === "help" ? 2 : 1];
-      const helpTopic = helpCommandName === "attention" && helpSubcommand === "report"
-        ? "attention report"
-        : helpCommandName;
-
-      runCliOptions.output.writeOutput(getHelpContent(cliPackageConfig.version, helpTopic));
+      runCliOptions.output.writeOutput(getHelpContent(cliPackageConfig.version, helpCommandName));
 
       return 0;
     }
@@ -152,16 +144,8 @@ export async function runCli(
       return await runMetadataCommand(treeConfigCommandContext);
     }
 
-    if (commandName === "integration") {
-      return await runIntegrationCommand(treeConfigCommandContext);
-    }
-
-    if (commandName === "activity") {
-      return await runActivityCommand(treeConfigCommandContext);
-    }
-
-    if (commandName === "attention" && parsedCommandArguments.commandArguments[1] === "report") {
-      return await runAttentionReportCommand(treeConfigCommandContext);
+    if (commandName === "report") {
+      return await runReportCommand(treeConfigCommandContext);
     }
 
     if (commandName === "attention") {
@@ -351,9 +335,11 @@ async function runShowCommand(
     throw new Error(`Tree node "${nodeId}" does not exist.`);
   }
 
-  context.runCliOptions.output.writeOutput(
-    JSON.stringify(treeNodeConfig, null, 2),
-  );
+  const snapshot = hasFlag(context.parsedCommandArguments, "--revision")
+    ? { node: treeNodeConfig, revision: getTreeNodeRevision(treeNodeConfig) }
+    : treeNodeConfig;
+
+  context.runCliOptions.output.writeOutput(JSON.stringify(snapshot, null, 2));
 
   return 0;
 }
@@ -377,36 +363,21 @@ async function runConfigureCommand(
     ...getTreeNodeUpdate(context.parsedCommandArguments),
   };
 
-  const expectedTreeNodeContent = getOptionValue(
-    context.parsedCommandArguments,
-    "--if-node",
-  );
-  let expectedTreeNode: unknown;
+  const expectedNode = getExpectedNode(context.parsedCommandArguments);
+  const expectedRevision = getSingleOptionValue(context.parsedCommandArguments, "--if-revision");
+  const sessionId = getSingleOptionValue(context.parsedCommandArguments, "--session");
 
-  if (expectedTreeNodeContent !== undefined) {
-    try {
-      expectedTreeNode = JSON.parse(expectedTreeNodeContent) as unknown;
-    } catch {
-      throw new Error("--if-node must contain valid JSON from treety show.");
-    }
+  if (expectedNode !== undefined && expectedRevision !== undefined) {
+    throw new Error("Use either --if-node or --if-revision.");
   }
 
-  const treeConfig = await mutateTreeConfigFile(context.treeConfigFilePath, (treeConfig) => {
-    if (expectedTreeNodeContent !== undefined) {
-      const treeNode = getTreeNode(treeConfig, nodeId);
-      const treeNodeSnapshot = treeNode
-        ? JSON.parse(JSON.stringify(treeNode)) as unknown
-        : undefined;
-
-      if (!util.isDeepStrictEqual(treeNodeSnapshot, expectedTreeNode)) {
-        throw new Error(
-          `Tree node "${nodeId}" changed since it was read. Read it again before configuring.`,
-        );
-      }
-    }
-
-    return updateTreeNode(treeConfig, updateTreeNodeOptions);
+  const treeConfig = await configureTreeNodeFile(context.treeConfigFilePath, {
+    ...updateTreeNodeOptions,
+    expectedNode,
+    expectedRevision,
+    sessionId,
   });
+
   writeMutationOutput(
     context,
     `Configured ${nodeId} in ${context.treeConfigFilePath}`,
@@ -567,151 +538,88 @@ async function runMetadataCommand(
   );
 }
 
-async function runIntegrationCommand(context: TreeConfigCommandContext): Promise<number> {
-  const commandDefinition = getCommandDefinition("integration");
-  const parsedCommandArguments = context.parsedCommandArguments;
-  const key = parsedCommandArguments.commandArguments[1];
-  const action = parsedCommandArguments.commandArguments[2];
+async function runReportCommand(context: TreeConfigCommandContext): Promise<number> {
+  assertAllowedOptions(context.parsedCommandArguments, getCommandDefinition("report").optionNames);
+  assertNoCommandArguments(context.parsedCommandArguments, 1, "report");
 
-  assertAllowedOptions(parsedCommandArguments, commandDefinition.optionNames);
-
-  if (!key || !action || parsedCommandArguments.commandArguments.length !== 3) {
-    throw new Error(`Usage: treety ${commandDefinition.usage.join("\n       treety ")}`);
+  if (context.parsedCommandArguments.terminalCommandArguments.length > 0) {
+    throw new Error("Reports do not accept terminal command arguments.");
   }
 
-  const reporter = getReporter(context, "integration");
-  const command = getTerminalCommand(parsedCommandArguments);
-  const cwd = getOptionValue(parsedCommandArguments, "--cwd");
-  const featureSelections = getOptionValues(parsedCommandArguments, "--features");
-  const features = featureSelections[0]?.split(",");
+  const treeNodeReport = getTreeNodeReport(context);
+  const nodeId = getTargetNodeId(context);
+  const treeState = await reportTreeNodeState(context.treeConfigFilePath, nodeId, treeNodeReport);
 
-  if (featureSelections.length > 1 || (features && action !== "link")) {
-    throw new Error("Only link accepts a single --features list.");
+  writeMutationOutput(context, `Reported state for ${nodeId} in ${context.treeConfigFilePath}`, {
+    nodeId,
+    state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
+  });
+
+  return 0;
+}
+
+function getTreeNodeReport(context: TreeConfigCommandContext): TreeNodeReport {
+  const activity = getSingleOptionValue(context.parsedCommandArguments, "--activity");
+  const attention = getSingleOptionValue(context.parsedCommandArguments, "--attention");
+  const expectedMetadataContent = getSingleOptionValue(context.parsedCommandArguments, "--if-metadata");
+  const expectedMetadataPath = getSingleOptionValue(context.parsedCommandArguments, "--if-metadata-at");
+
+  if (expectedMetadataPath !== undefined && expectedMetadataContent === undefined) {
+    throw new Error("--if-metadata-at requires --if-metadata.");
   }
 
-  if (cwd && action !== "link" && action !== "start") {
-    throw new Error("Only link and start accept --cwd.");
-  }
+  if (!activity && !attention) throw new Error("Supply --activity, --attention, or both.");
 
-  let event: TerminalIntegrationEvent;
-
-  if (action === "link") {
-    if (!command || !cwd) throw new Error("Link requires --cwd and a resume command after --.");
-
-    event = { key, action, reporter, command, cwd, features };
-  } else if (action === "unlink") {
-    if (!command) throw new Error("Unlink requires the expected resume command after --.");
-
-    event = { key, action, reporter, command };
-  } else if (action === "start") {
-    event = { key, action, reporter, command, cwd };
-  } else if (
-    action === "busy" || action === "idle" || action === "request-attention" ||
-    action === "complete" || action === "cancel" || action === "end"
+  if (
+    activity !== undefined && activity !== "register" &&
+    activity !== "busy" && activity !== "idle" && activity !== "unregister"
   ) {
-    if (command) throw new Error("Work reports do not accept startup commands.");
-
-    event = { key, action, reporter };
-  } else {
-    throw new Error(`Unknown integration action "${action}".`);
+    throw new Error("--activity must be register, busy, idle, or unregister.");
   }
 
-  await reportTerminalIntegrationEvent(context.treeConfigFilePath, getTargetNodeId(context), event);
-
-  if (action === "link") {
-    context.runCliOptions.output.writeOutput(`Linked ${key} with ${features?.join(", ") ?? "resume, activity, attention"}.`);
+  if (
+    attention !== undefined && attention !== "register" &&
+    attention !== "set" && attention !== "clear" && attention !== "unregister"
+  ) {
+    throw new Error("--attention must be register, set, clear, or unregister.");
   }
 
-  if (action === "unlink") context.runCliOptions.output.writeOutput(`Unlinked ${key}.`);
-
-  return 0;
-}
-
-async function runActivityCommand(
-  context: TreeConfigCommandContext,
-): Promise<number> {
-  assertAllowedOptions(context.parsedCommandArguments, getCommandDefinition("activity").optionNames);
-  assertNoCommandArguments(context.parsedCommandArguments, 2, "activity");
-
-  const activityOptions = getActivityOptions(context);
-  const nodeId = getTargetNodeId(context);
-  const treeState = await setTreeNodeActivity(context.treeConfigFilePath, nodeId, activityOptions);
-
-  writeMutationOutput(context, `Updated activity for ${nodeId} in ${context.treeConfigFilePath}`, {
-    nodeId,
-    state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
-  });
-
-  return 0;
-}
-
-async function runAttentionReportCommand(context: TreeConfigCommandContext): Promise<number> {
-  const commandDefinition = getCommandDefinition("attention report");
-
-  assertAllowedOptions(context.parsedCommandArguments, commandDefinition.optionNames);
-  assertNoCommandArguments(context.parsedCommandArguments, 3, "attention report");
-
-  const action = context.parsedCommandArguments.commandArguments[2];
-
-  if (action !== "register" && action !== "set" && action !== "clear" && action !== "unregister") {
-    throw new Error(`Usage: treety ${commandDefinition.usage[0]}`);
-  }
-
-  const reporter = getReporter(context);
-  const nodeId = getTargetNodeId(context);
-  const treeState = await reportTreeNodeAttention(context.treeConfigFilePath, nodeId, { ...reporter, action });
-
-  writeMutationOutput(context, `Reported attention for ${nodeId} in ${context.treeConfigFilePath}`, {
-    nodeId,
-    state: Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId] : {},
-  });
-
-  return 0;
-}
-
-function getActivityOptions(context: TreeConfigCommandContext): SetTreeNodeActivityOptions {
-  const action = context.parsedCommandArguments.commandArguments[1];
-
-  if (action !== "register" && action !== "busy" && action !== "idle" && action !== "unregister") {
-    throw new Error("Usage: treety activity <register|busy|idle|unregister> --reporter <id> --pid <pid>");
-  }
-
-  const reporter = getReporter(context);
-  const attention = getOptionValue(context.parsedCommandArguments, "--attention");
-
-  if (attention === undefined) return { ...reporter, action };
-  if (action === "busy" && attention === "preserve") return { ...reporter, action, preserveAttention: true };
-
-  if ((action === "register" || action === "idle") && (attention === "set" || attention === "clear")) {
-    return { ...reporter, action, needsAttention: attention === "set" };
-  }
-
-  throw new Error("Use --attention set or clear with register or idle, or --attention preserve with busy.");
-}
-
-function getReporter(context: TreeConfigCommandContext, mode: "report" | "integration" = "report"): TreeNodeReporter {
-  if (mode === "report" && context.parsedCommandArguments.terminalCommandArguments.length > 0) {
-    throw new Error("Reporter commands do not accept terminal command arguments.");
-  }
-
-  const sessionId = getOptionValue(context.parsedCommandArguments, "--session") ??
+  const sessionId = getSingleOptionValue(context.parsedCommandArguments, "--session") ??
     context.runCliOptions.environment[treeTYSessionIdEnvironmentName];
-  const reporterId = getOptionValue(context.parsedCommandArguments, "--reporter");
-  const processIdContent = getOptionValue(context.parsedCommandArguments, "--pid") ??
-    (mode === "integration" ? String(process.ppid) : undefined);
+  const reporterId = getSingleOptionValue(context.parsedCommandArguments, "--reporter");
+  const processIdContent = getSingleOptionValue(context.parsedCommandArguments, "--pid");
 
   if (!sessionId) throw new Error("Reporting requires TREETY_SESSION_ID or --session <host-session-id>.");
   if (!reporterId) throw new Error("Reporting requires --reporter <id>.");
-  if (!processIdContent || !/^[1-9][0-9]*$/.test(processIdContent)) {
-    throw new Error("Reporter --pid must be a positive integer.");
+
+  if (!processIdContent || (processIdContent !== "parent" && !/^[1-9][0-9]*$/.test(processIdContent))) {
+    throw new Error('Reporter --pid must be a positive integer or "parent".');
   }
 
   return {
+    activity,
+    attention,
     sessionId,
     reporterId,
-    processId: Number(processIdContent),
-    metadataPath: getOptionValue(context.parsedCommandArguments, "--metadata-path"),
+    unregisterByPath: hasFlag(context.parsedCommandArguments, "--unregister-by-path") || undefined,
+    registerIfMissing: hasFlag(context.parsedCommandArguments, "--register-if-missing") || undefined,
+    processId: processIdContent === "parent" ? process.ppid : Number(processIdContent),
+    metadataPath: getSingleOptionValue(context.parsedCommandArguments, "--metadata-path"),
+    expectedMetadata: expectedMetadataContent === undefined ? undefined : parseMetadataContent(expectedMetadataContent),
+    expectedMetadataPath,
   };
+}
+
+function getExpectedNode(parsedCommandArguments: ParsedCommandArguments): unknown {
+  const expectedNodeContent = getSingleOptionValue(parsedCommandArguments, "--if-node");
+
+  if (expectedNodeContent === undefined) return undefined;
+
+  try {
+    return JSON.parse(expectedNodeContent) as unknown;
+  } catch {
+    throw new Error("--if-node must contain valid JSON from treety show.");
+  }
 }
 
 async function runAttentionCommand(
@@ -1097,6 +1005,16 @@ function getTreeNodeUpdate(
     treeNodeUpdate.metadataAction = "remove";
   }
 
+  const metadataPath = getSingleOptionValue(parsedCommandArguments, "--metadata-path");
+
+  if (metadataPath !== undefined) {
+    if (!treeNodeUpdate.metadataAction) {
+      throw new Error("--metadata-path requires --metadata or --clear-metadata.");
+    }
+
+    treeNodeUpdate.metadataPath = metadataPath;
+  }
+
   if (terminalCommand) treeNodeUpdate.command = terminalCommand;
   if (hasFlag(parsedCommandArguments, "--clear-command")) {
     treeNodeUpdate.command = null;
@@ -1320,6 +1238,17 @@ function hasFlag(
   flagName: string,
 ): boolean {
   return parsedCommandArguments.flagNames.has(flagName);
+}
+
+function getSingleOptionValue(
+  parsedCommandArguments: ParsedCommandArguments,
+  optionName: string,
+): string | undefined {
+  const optionValues = getOptionValues(parsedCommandArguments, optionName);
+
+  if (optionValues.length > 1) throw new Error(`Supply ${optionName} only once.`);
+
+  return optionValues[0];
 }
 
 function getOptionValue(

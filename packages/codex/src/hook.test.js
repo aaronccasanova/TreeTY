@@ -16,14 +16,24 @@ const input = {
   hook_event_name: "UserPromptSubmit",
   session_id: "current",
 };
-const reporter = ["--reporter", "current", "--pid", String(process.ppid)];
+const metadata = { integrations: { codex: { sessionId: "current", features: ["activity", "attention"] } } };
+const reporter = [
+  "--reporter", "current", "--pid", String(process.ppid), "--session", "host",
+  "--metadata-path", "/integrations/codex/sessionId",
+];
+const guardedReporter = [
+  ...reporter, "--if-metadata-at", "/integrations/codex", "--if-metadata", JSON.stringify(metadata.integrations.codex),
+];
 const resume = ["--cwd", input.cwd, "--", "codex", "resume", "current"];
 
-test.test("maps only top-level work and manual compaction to lifecycle reports", () => {
+test.test("maps only top-level work and manual compaction to lifecycle reports", async () => {
   /** @type {string[][]} */
   const commands = [];
   /** @param {string[]} commandArguments */
   function runCommand(commandArguments) {
+    if (commandArguments[0] === "show") return JSON.stringify({ node: { kind: "terminal", metadata }, revision: "opaque" });
+    if (commandArguments[0] === "metadata") return JSON.stringify(metadata);
+
     commands.push(commandArguments);
 
     return "";
@@ -45,23 +55,23 @@ test.test("maps only top-level work and manual compaction to lifecycle reports",
   ];
 
   for (const event of events) {
-    const response = runCodexHook({ ...input, ...event }, { environment, runCommand });
+    const response = await runCodexHook({ ...input, ...event }, { environment, runCommand });
 
     assert.deepEqual(response, event.hook_event_name === "Stop" ? {} : undefined);
   }
 
   assert.deepEqual(commands, [
-    ["integration", "codex", "start", ...reporter, ...resume],
-    ["integration", "codex", "busy", ...reporter],
-    ["integration", "codex", "complete", ...reporter],
-    ["integration", "codex", "busy", ...reporter],
-    ["integration", "codex", "complete", ...reporter],
-    ["integration", "codex", "idle", ...reporter],
-    ["integration", "codex", "end", ...reporter],
+    ["report", "--activity", "register", "--attention", "register", ...guardedReporter],
+    ["report", "--activity", "busy", "--attention", "clear", "--register-if-missing", ...guardedReporter],
+    ["report", "--activity", "idle", "--attention", "set", ...guardedReporter],
+    ["report", "--activity", "busy", "--attention", "clear", "--register-if-missing", ...guardedReporter],
+    ["report", "--activity", "idle", "--attention", "set", ...guardedReporter],
+    ["report", "--activity", "idle", ...guardedReporter],
+    ["report", "--activity", "unregister", "--attention", "unregister", ...reporter],
   ]);
 });
 
-test.test("only a top-level asynchronous question requests attention before the next submission", () => {
+test.test("only a top-level asynchronous question requests attention before the next submission", async () => {
   /** @type {string[][]} */
   const commands = [];
   const question = { ...input, hook_event_name: "PostToolUse", tool_name: "request_user_input_async" };
@@ -75,9 +85,11 @@ test.test("only a top-level asynchronous question requests attention before the 
   ];
 
   for (const event of events) {
-    const response = runCodexHook(event, {
+    const response = await runCodexHook(event, {
       environment,
       runCommand(commandArguments) {
+        if (commandArguments[0] === "metadata") return JSON.stringify(metadata);
+
         commands.push(commandArguments);
 
         return "";
@@ -88,25 +100,38 @@ test.test("only a top-level asynchronous question requests attention before the 
   }
 
   assert.deepEqual(commands, [
-    ["integration", "codex", "request-attention", ...reporter],
-    ["integration", "codex", "busy", ...reporter],
+    ["report", "--attention", "set", ...guardedReporter],
+    ["report", "--activity", "busy", "--attention", "clear", "--register-if-missing", ...guardedReporter],
   ]);
 });
 
-test.test("intercepts the existing explicit setup hook locally, including on failure", () => {
+test.test("intercepts the existing explicit setup hook locally, including on failure", async () => {
   for (const prompt of ["$treety-codex:treety-setup", "$treety-setup", "/treety-setup"]) {
-    const response = runCodexHook({ ...input, prompt }, {
+    const snapshot = JSON.stringify({ node: { kind: "terminal", env: { KEY: "private" } }, revision: "opaque" });
+    const configured = JSON.stringify({
+      sessionId: "current", features: ["resume", "activity", "attention"],
+    });
+    /** @type {string[][]} */
+    const commands = [];
+    const response = await runCodexHook({ ...input, prompt }, {
       environment,
       runCommand(commandArguments) {
-        assert.deepEqual(commandArguments, ["integration", "codex", "link", ...reporter, ...resume]);
+        commands.push(commandArguments);
 
-        return "Linked.";
+        return commandArguments[0] === "show" ? snapshot : "";
       },
     });
 
-    assert.deepEqual(response, { decision: "block", reason: "Linked." });
+    assert.deepEqual(response, { decision: "block", reason: "Linked codex with resume, activity, attention." });
+    assert.deepEqual(commands, [
+      ["show", "--revision"],
+      ["configure", "--session", "host", "--if-revision", "opaque",
+        "--metadata-path", "/integrations/codex", "--metadata", configured, ...resume],
+      ["report", "--activity", "register", "--attention", "register", ...reporter,
+        "--if-metadata-at", "/integrations/codex", "--if-metadata", configured],
+    ]);
 
-    const failure = runCodexHook({ ...input, prompt }, {
+    const failure = await runCodexHook({ ...input, prompt }, {
       environment,
       runCommand() { throw new Error("Unavailable."); },
     });
@@ -115,7 +140,7 @@ test.test("intercepts the existing explicit setup hook locally, including on fai
   }
 });
 
-test.test("never treats ordinary prompts or missing runtime context as setup", () => {
+test.test("never treats ordinary prompts or missing runtime context as setup", async () => {
   for (const missing of Object.keys(environment)) {
     let called = false;
     const options = {
@@ -127,8 +152,8 @@ test.test("never treats ordinary prompts or missing runtime context as setup", (
       },
     };
 
-    assert.equal(runCodexHook({ ...input, prompt: " $treety-setup " }, options), undefined);
-    assert.deepEqual(runCodexHook({ ...input, prompt: "$treety-setup" }, options), {
+    assert.equal(await runCodexHook({ ...input, prompt: " $treety-setup " }, options), undefined);
+    assert.deepEqual(await runCodexHook({ ...input, prompt: "$treety-setup" }, options), {
       decision: "block", reason: "$treety-setup must run inside a TreeTY terminal.",
     });
     assert.equal(called, false);
@@ -136,8 +161,8 @@ test.test("never treats ordinary prompts or missing runtime context as setup", (
 
   const options = { environment, runCommand() { throw new Error("Offline"); } };
 
-  assert.equal(runCodexHook(input, options), undefined);
-  assert.deepEqual(runCodexHook({ ...input, hook_event_name: "Stop" }, options), {});
+  assert.equal(await runCodexHook(input, options), undefined);
+  assert.deepEqual(await runCodexHook({ ...input, hook_event_name: "Stop" }, options), {});
 });
 
 test.test("loads the command hooks and writes the required stop JSON", () => {

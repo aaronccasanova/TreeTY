@@ -50,7 +50,7 @@ The `treety_link` tool takes the same selection as an optional array, for exampl
 - **Activity** shows busy during a run, including tools, retries, queued follow-ups, and automatic compaction. Pi reports idle on final `agent_settled` and while waiting for input. On Pi versions with UI prompt events, a blocking dialog temporarily shows idle. Manual `/compact` stays busy until it finishes, fails, or is cancelled.
 - **Attention** clears the mark when work starts or resumes. A blocking extension dialog during work requests attention until it closes. Opening a dialog while Pi is at rest leaves attention alone. Pi marks completed runs and successful manual compaction. An interrupted run (`agent_settled` with `aborted: true`) returns to idle without a completion mark. Intermediate `agent_end` events leave attention unchanged. When you omit attention, Pi preserves manual marks throughout the run.
 
-Pi only reports the features you select. With attention alone, another reporter or the shell can still drive the activity indicator. With resume alone, Pi sends no work or attention reports. When you change features, Pi retires its own previous reporter if needed. It leaves other processes' registrations alone for features you omit.
+Pi maps its events to the signals you select. With both enabled, Pi sends `--activity busy --attention clear` in one `treety report` call when work starts. With attention alone, Pi sends only `--attention clear`, so another process or the shell can still report activity. With resume alone, Pi sends no work or attention reports. Changing features releases Pi's registrations for any signals you drop.
 
 Compare [activity and attention across integrations](../../docs/integrations/activity-and-attention.md).
 
@@ -79,9 +79,11 @@ Recovery never rewrites the launch command or directory. If a launcher wants res
 
 Run `/treety-unlink` to remove this session's ID and features and stop its reporter. TreeTY only removes an exact `pi --session <session-id>` command when matching link metadata includes resume. A matching command without that ownership stays in place. Unlink preserves the open terminal, working directory, unrelated settings and metadata, saved conversation, and existing attention. It refuses another session's link and is safe to repeat.
 
-Link and unlink use a single guarded configuration update. If the node changes concurrently, retry after checking the new settings. Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
+Link and unlink read the node with `treety show --revision`. A single `treety configure` call checks the revision and terminal session before updating `/integrations/pi` and any launch settings. This keeps the terminal environment and unrelated metadata out of command arguments. If the node changes concurrently, check the new settings before retrying.
 
-Update the Pi extension, CLI, and host together before selecting features. Older Pi extensions may ignore arguments and overwrite a custom startup command. Older CLIs lack `activity busy --attention preserve` and `attention report`. Older hosts can discard an independent attention registration when saving state. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
+Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
+
+Update the Pi extension, CLI, and host together. This version requires `treety report`. Older Pi extensions use different reporting commands and may ignore feature selections. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
 
 The extension uses small local interfaces for the Pi APIs it calls. Pi executes `src/extension.ts` directly, while the package's build and test scripts compile it only for static validation and isolated tests.
 

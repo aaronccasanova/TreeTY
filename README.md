@@ -54,7 +54,7 @@ Reload VS Code and create new terminals afterward. This fallback reuses `artifac
 - Serialize tree and local-state mutations with cooperative locks and atomic replacement.
 - Show theme-aware status dots, delayed native activity, and independent attention.
 - Track shell command completion and explicit activity reports with per-terminal animation controls.
-- Resume linked Pi, Codex CLI, and Claude Code sessions through optional integrations.
+- Resume linked sessions through [optional integrations](docs/integrations/README.md).
 - Optionally add explicitly configured project directories to VS Code Explorer and Source Control.
 
 ## Architecture
@@ -71,18 +71,7 @@ packages/core
 packages/cli
   local and global configuration discovery
   group and terminal creation
-  list, inspect, configure, rename, order, metadata, attention, and remove commands
-
-packages/pi
-  Publishable TypeScript Pi extension
-  session resume setup and lifecycle attention signaling
-  minimal local Pi API types with no Pi runtime dependency
-
-packages/codex
-  Codex CLI plugin with lifecycle hooks and session linking
-
-packages/claude
-  Claude Code mod with lifecycle hooks and local link commands
+  tree editing, metadata, manual attention, and terminal reports
 
 packages/vscode
   TreeDataProvider adapter
@@ -91,19 +80,9 @@ packages/vscode
   tree management commands and native workspace integration
 ```
 
-The core package controls behavior. A host adapter controls rendering, process creation, persistence discovery, and user interaction. This boundary leaves room for another IDE, an external-terminal bridge, or a standalone application without changing the tree model.
+Core owns the terminal tree, session lifecycle, and state. The CLI exposes those operations to scripts. A host adapter creates processes, renders the tree, and handles user interaction.
 
-## Agent skill
-
-TreeTY includes an agent skill for managing terminal trees through the CLI, understanding how CLI changes synchronize with VS Code, and building integrations with the core package.
-
-Install it from this repository with the open `skills` CLI:
-
-```sh
-npx skills add aaronccasanova/TreeTY --skill treety
-```
-
-Add `--global` to make the skill available across projects. The installer can target Codex, Claude Code, Cursor, and other compatible agents.
+Terminal status describes the session lifecycle. Activity describes work in that session. Attention marks a terminal for review, even after the session ends. Each integration decides how its events map to these independent signals. Core and the CLI never infer a workflow from a command name or a metadata key.
 
 ## Terminal links
 
@@ -139,7 +118,7 @@ treety list
 treety rename api-server "Development API"
 treety configure api-server --project-dir ../.. --env PORT=3000
 treety metadata set api-server '{"owner":"platform","tags":["api"]}'
-treety metadata set-path api-server /integrations/example/id '"example-123"'
+treety metadata set-path api-server /build/id '"example-123"'
 treety configure api-server -- pnpm dev
 treety move api-server --before api-shell
 treety attention set api-server
@@ -271,47 +250,11 @@ VS Code reports the same close reason for its trash action and a terminal transf
 
 Historical terminals with neither creation identity nor a recovery token cannot be recovered automatically. Missing or corrupt records limit duplicate prevention. TreeTY uses the shared filesystem path supplied by the Node extension host, including storage with `file` or `vscode-userdata` URIs. If that path is unavailable, the tree remains usable and new launches are blocked. See [terminal recovery](packages/vscode/README.md#recover-terminals-after-reload) for storage scope, asynchronous title recovery, and unavailable-storage behavior.
 
-## Agent integrations
+## Optional integrations
 
-An agent can ask a question and keep working. See [activity and attention](docs/integrations/activity-and-attention.md) for the expected states and what each integration reports today.
+A terminal can be busy and need attention at the same time. For example, a build might ask for a decision while other jobs continue. Use [terminal reports](packages/cli/README.md#report-activity-and-attention) to set either signal or both in one write. Omit a signal to leave it unchanged.
 
-### Pi integration
-
-Install the Pi extension from a stable local TreeTY checkout using its absolute path:
-
-```sh
-pi install /path/to/TreeTY
-```
-
-Pi loads the extension directly from that checkout. After pulling source changes, run `/reload` in each existing Pi session, or start a new session. No Pi package reinstall or build is needed for source-only updates. See the [Pi installation guide](packages/pi/README.md#install-from-a-local-checkout) for migration from npm, alternate sources, and the separate CLI/VS Code refresh requirements.
-
-Run `/treety-link` inside a TreeTY terminal to resume the current Pi session, show activity, and mark completion. Pass `/treety-link --features resume,activity` to skip attention, or `/treety-link --features activity` to keep a custom launcher as well. Each call replaces the selection. The `treety_link` tool accepts an optional array such as `{"features":["activity"]}`. `/treety-setup` remains an alias.
-
-Use `/treety-unlink` or `treety_unlink` to remove the link while keeping the terminal, custom startup settings, and conversation. Update the Pi extension, CLI, and host together before selecting features. See the [Pi guide](packages/pi/README.md#link-and-unlink-sessions) for feature behavior and [custom launcher metadata](packages/pi/README.md#use-a-custom-launcher).
-
-### Codex integration
-
-Load the [TreeTY Codex plugin](packages/codex/README.md) and trust its hooks. Put the current session ID and selected features under `metadata.integrations.codex` to enable reporting without submitting a prompt. The plugin tracks work from prompt submission through completion or interruption. It also tracks manual compaction.
-
-### Claude Code integration
-
-Load the [TreeTY Claude Code mod](packages/claude/README.md) with `claude --plugin-dir /path/to/TreeTY/packages/claude`. Use `metadata.integrations.claude` or run `/treety-link`, `/treety-link --features activity,attention`, or `/treety-unlink` locally. Keep the mod available on resume by configuring its path in the terminal environment.
-
-### Configure an integration from a launcher
-
-For either plugin, use the actual session ID and the complete set of features you want. For example, an activity-only terminal keeps its launch command, working directory, and manual attention marks.
-
-```json
-{
-  "metadata": {
-    "integrations": {
-      "codex": { "sessionId": "<session-id>", "features": ["activity"] }
-    }
-  }
-}
-```
-
-Replace `codex` with `claude` for Claude Code. Add `attention` to clear marks on work and set them on completion. Add `resume` to let the matching session fill an empty startup command for future launches. To resume on the first launch, supply the command in the terminal definition. Update the host, bundled CLI, and plugin together. See [integration events](packages/cli/README.md#link-a-terminal-integration) for feature selection, link ownership, and session guards.
+See the [integration guide](docs/integrations/README.md) for setup, session linking, and [how each integration reports activity and attention](docs/integrations/activity-and-attention.md).
 
 ## Workspace directories
 

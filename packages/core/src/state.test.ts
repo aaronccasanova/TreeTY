@@ -10,14 +10,13 @@ import {
   clearTreeNodeSession,
   formatTreeStateContent,
   getTreeNodeActivity,
-  registerTreeNodeSession,
-  reportTreeNodeAttention,
-  setTreeNodeActivity,
   getAffectedTreeNodeAttentionIds,
   getTreeNodeNeedsAttention,
   getTreeStateFilePath,
   loadTreeStateFile,
   parseTreeStateContent,
+  registerTreeNodeSession,
+  reportTreeNodeState,
   setTreeNodeAttention,
 } from "./state";
 import {
@@ -26,7 +25,7 @@ import {
   createEmptyTreeConfig,
   updateTreeNode,
 } from "./tree-editor";
-import { mutateTreeConfigFile, writeTreeConfigFile } from "./tree-storage";
+import { configureTreeNodeFile, getTreeNodeRevision, mutateTreeConfigFile, writeTreeConfigFile } from "./tree-storage";
 
 test.test("parses and formats only non-default attention state", () => {
   const treeState = parseTreeStateContent(`{
@@ -231,8 +230,8 @@ test.test("group attention updates only current descendant terminals and preserv
   const reporter = { sessionId: "host", reporterId: "reporter", processId: 123 };
 
   await registerTreeNodeSession(treeConfigFilePath, "build", reporter.sessionId);
-  await setTreeNodeActivity(treeConfigFilePath, "build", { ...reporter, action: "register" });
-  await setTreeNodeActivity(treeConfigFilePath, "build", { ...reporter, action: "busy" });
+  await reportTreeNodeState(treeConfigFilePath, "build", { ...reporter, activity: "register" });
+  await reportTreeNodeState(treeConfigFilePath, "build", { ...reporter, activity: "busy" });
   await setTreeNodeAttention(treeConfigFilePath, "other", true);
 
   const initialTreeState = await loadTreeStateFile(treeConfigFilePath);
@@ -288,20 +287,20 @@ test.test("preserves attention through activity registration and host session ch
   const treeConfig = addTreeTerminal(createEmptyTreeConfig(), {
     id: "shell",
     name: "Shell",
-    metadata: { integrations: { example: { sessionId: "reporter" } } },
+    metadata: { job: { id: "reporter" } },
   });
   const reporter = {
     sessionId: "host-session",
     reporterId: "reporter",
     processId: 123,
-    metadataPath: "/integrations/example/sessionId",
+    metadataPath: "/job/id",
   };
 
   try {
     await writeTreeConfigFile(treeConfigFilePath, treeConfig);
     await setTreeNodeAttention(treeConfigFilePath, "shell", true);
     await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register", attention: "register" });
 
     const registeredTreeState = await loadTreeStateFile(treeConfigFilePath);
 
@@ -320,23 +319,23 @@ test.test("preserves attention through activity registration and host session ch
       [],
     );
 
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "busy" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "busy", attention: "clear" });
 
     const busyTreeState = await loadTreeStateFile(treeConfigFilePath);
 
     assert.equal(busyTreeState.nodes.shell?.needsAttention, undefined);
     assert.equal(busyTreeState.nodes.shell?.sessions?.[reporter.sessionId]?.activity?.state, "busy");
 
-    await setTreeNodeActivity(treeConfigFilePath, "shell", {
+    await reportTreeNodeState(treeConfigFilePath, "shell", {
       ...reporter,
-      action: "idle",
-      needsAttention: true,
+      activity: "idle",
+      attention: "set",
     });
     await setTreeNodeAttention(treeConfigFilePath, "shell", false, "stale-session");
-    await setTreeNodeActivity(treeConfigFilePath, "shell", {
+    await reportTreeNodeState(treeConfigFilePath, "shell", {
       ...reporter,
       reporterId: "old-reporter",
-      action: "unregister",
+      activity: "unregister",
     });
 
     const completedTreeState = await loadTreeStateFile(treeConfigFilePath);
@@ -358,7 +357,7 @@ test.test("preserves attention through activity registration and host session ch
 
     await clearTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
     await assert.rejects(
-      setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "busy" }),
+      reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "busy", attention: "clear" }),
       /no longer current/,
     );
 
@@ -377,7 +376,67 @@ test.test("preserves attention through activity registration and host session ch
   }
 });
 
-test.test("busy can preserve manual attention on a single update", async (testContext) => {
+test.test("activity and attention can change independently in any combination", async (testContext) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "treety-signals-"));
+  const configPath = path.join(directory, "tree.json");
+  const treeConfig = addTreeTerminal(createEmptyTreeConfig(), { id: "shell", name: "Shell" });
+  const reporter = { sessionId: "host", reporterId: "build", processId: 123 };
+
+  testContext.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  await writeTreeConfigFile(configPath, treeConfig);
+  await registerTreeNodeSession(configPath, "shell", reporter.sessionId);
+  await reportTreeNodeState(configPath, "shell", { ...reporter, activity: "register", attention: "register" });
+
+  for (const activity of ["busy", "idle", undefined] as const) {
+    for (const attention of ["set", "clear", undefined] as const) {
+      if (!activity && !attention) continue;
+
+      await reportTreeNodeState(configPath, "shell", { ...reporter, activity: "busy", attention: "set" });
+      const state = await reportTreeNodeState(configPath, "shell", { ...reporter, activity, attention });
+
+      assert.equal(state.nodes.shell?.sessions?.host?.activity?.state, activity ?? "busy");
+      assert.equal(Boolean(state.nodes.shell?.needsAttention), attention !== "clear");
+    }
+  }
+});
+
+test.test("both metadata guards must pass before a combined report changes either signal", async (testContext) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "treety-guards-"));
+  const configPath = path.join(directory, "tree.json");
+  const treeConfig = addTreeTerminal(createEmptyTreeConfig(), {
+    id: "shell", name: "Shell", metadata: { job: "build", watch: "build" },
+  });
+  const reporter = { sessionId: "host", reporterId: "build", processId: 123 };
+
+  testContext.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  await writeTreeConfigFile(configPath, treeConfig);
+  await registerTreeNodeSession(configPath, "shell", "host");
+  await reportTreeNodeState(configPath, "shell", { ...reporter, activity: "register", metadataPath: "/job" });
+  await reportTreeNodeState(configPath, "shell", { ...reporter, attention: "register", metadataPath: "/watch" });
+  const busy = await reportTreeNodeState(configPath, "shell", { ...reporter, activity: "busy", attention: "clear" });
+
+  assert.equal(busy.nodes.shell?.sessions?.host?.activity?.metadataPath, "/job");
+  assert.equal(busy.nodes.shell?.sessions?.host?.attentionReporter?.metadataPath, "/watch");
+
+  const revision = getTreeNodeRevision(treeConfig.tree[0]!);
+  const edit = {
+    nodeId: "shell", sessionId: "host", metadataPath: "/watch", metadataAction: "replace" as const, metadata: "other",
+  };
+
+  await configureTreeNodeFile(configPath, { ...edit, expectedRevision: revision });
+  await assert.rejects(reportTreeNodeState(configPath, "shell", {
+    ...reporter, activity: "idle", attention: "set",
+  }), /does not match/);
+  assert.deepEqual(await loadTreeStateFile(configPath), busy);
+  await assert.rejects(configureTreeNodeFile(configPath, { ...edit, expectedRevision: revision }), /changed since/);
+
+  await clearTreeNodeSession(configPath, "shell", "host");
+  await assert.rejects(configureTreeNodeFile(configPath, edit), /no longer current/);
+});
+
+test.test("omitting attention preserves a manual mark even when activity changes", async (testContext) => {
   const temporaryDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "treety-busy-"));
   const treeConfigFilePath = path.join(temporaryDirPath, "tree.json");
   const treeConfig = addTreeTerminal(createEmptyTreeConfig(), { id: "shell", name: "Shell" });
@@ -388,15 +447,16 @@ test.test("busy can preserve manual attention on a single update", async (testCo
   await writeTreeConfigFile(treeConfigFilePath, treeConfig);
   await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
   await setTreeNodeAttention(treeConfigFilePath, "shell", true);
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "busy", preserveAttention: true });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "busy" });
 
   const busyTreeState = await loadTreeStateFile(treeConfigFilePath);
 
   assert.equal(busyTreeState.nodes.shell?.needsAttention, true);
   assert.deepEqual(busyTreeState.nodes.shell?.sessions?.host, { activity: { ...reporter, state: "busy" } });
 
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "busy" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, attention: "register" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "busy", attention: "clear" });
   assert.equal((await loadTreeStateFile(treeConfigFilePath)).nodes.shell?.needsAttention, undefined);
 });
 
@@ -414,11 +474,11 @@ test.test("independent attention reports preserve an unrelated activity reporter
 
   await writeTreeConfigFile(treeConfigFilePath, treeConfig);
   await registerTreeNodeSession(treeConfigFilePath, "shell", "host");
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...activityReporter, action: "register" });
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...activityReporter, action: "busy" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...activityReporter, activity: "register" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...activityReporter, activity: "busy" });
 
   for (const action of ["register", "set", "clear", "set", "unregister"] as const) {
-    await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...attentionReporter, action });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...attentionReporter, attention: action });
 
     const treeState = await loadTreeStateFile(treeConfigFilePath);
 
@@ -428,8 +488,8 @@ test.test("independent attention reports preserve an unrelated activity reporter
       : { activity, attentionReporter });
   }
 
-  await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...attentionReporter, action: "register" });
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...activityReporter, action: "unregister" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...attentionReporter, attention: "register" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...activityReporter, activity: "unregister" });
 
   const attentionOnlyState = await loadTreeStateFile(treeConfigFilePath);
 
@@ -450,47 +510,47 @@ test.test("attention reports require their own current process, terminal session
 
   await writeTreeConfigFile(treeConfigFilePath, treeConfig);
   await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
-  await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...reporter, action: "set",
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" });
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...reporter, attention: "set",
   }), /no longer registered/);
 
   for (const owner of [reporter, replacement]) {
-    await reportTreeNodeAttention(treeConfigFilePath, "shell", {
-      ...owner, action: "register", metadataPath: "/reporter",
+    await reportTreeNodeState(treeConfigFilePath, "shell", {
+      ...owner, attention: "register", metadataPath: "/reporter",
     });
   }
 
-  await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...reporter, action: "unregister" });
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...reporter, action: "set",
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, attention: "unregister" });
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...reporter, attention: "set",
   }), /no longer registered/);
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...replacement, reporterId: "other", action: "set",
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...replacement, reporterId: "other", attention: "set",
   }), /no longer registered/);
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...replacement, action: "set", metadataPath: "/alias",
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...replacement, attention: "set", metadataPath: "/alias",
   }), /cannot change/);
-  await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...replacement, action: "set" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...replacement, attention: "set" });
 
   await writeTreeConfigFile(treeConfigFilePath, updateTreeNode(treeConfig, {
     nodeId: "shell", metadataAction: "replace", metadata: { reporter: "other" },
   }));
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...replacement, action: "clear",
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...replacement, attention: "clear",
   }), /does not match/);
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...replacement, action: "register", metadataPath: "/reporter",
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...replacement, attention: "register", metadataPath: "/reporter",
   }), /does not match/);
-  await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...replacement, action: "unregister" });
+  await reportTreeNodeState(treeConfigFilePath, "shell", { ...replacement, attention: "unregister" });
   const treeState = await loadTreeStateFile(treeConfigFilePath);
 
   assert.equal(treeState.nodes.shell?.needsAttention, true);
   assert.equal(treeState.nodes.shell?.sessions?.host?.attentionReporter, undefined);
 
   await clearTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
-  await assert.rejects(reportTreeNodeAttention(treeConfigFilePath, "shell", {
-    ...replacement, action: "register",
+  await assert.rejects(reportTreeNodeState(treeConfigFilePath, "shell", {
+    ...replacement, attention: "register",
   }), /no longer current/);
 });
 
@@ -512,13 +572,13 @@ test.test("rejects stale reporter writes and hides changed metadata guards", asy
   try {
     await writeTreeConfigFile(treeConfigFilePath, treeConfig);
     await assert.rejects(
-      setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" }),
+      reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" }),
       /no longer current/,
     );
     await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" });
     await assert.rejects(
-      setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, processId: 456, action: "idle" }),
+      reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, processId: 456, activity: "idle" }),
       /no longer registered/,
     );
 
@@ -534,26 +594,29 @@ test.test("rejects stale reporter writes and hides changed metadata guards", asy
 
     assert.equal(getTreeNodeActivity(updatedTreeConfig.tree[0]!, staleTreeState.nodes.shell), undefined);
     await assert.rejects(
-      setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "idle", needsAttention: true }),
+      reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "idle", attention: "set" }),
       /does not match/,
     );
     await assert.rejects(
-      setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" }),
+      reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" }),
       /does not match/,
     );
 
     assert.equal((await loadTreeStateFile(treeConfigFilePath)).nodes.shell?.needsAttention, undefined);
 
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "unregister" });
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "unregister" });
-    await setTreeNodeActivity(treeConfigFilePath, "shell", {
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "unregister" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "unregister" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", {
       ...reporter,
       reporterId: "second",
       processId: 456,
-      action: "register",
-      needsAttention: true,
+      activity: "register",
+      attention: "register",
     });
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "unregister" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", {
+      ...reporter, reporterId: "second", processId: 456, attention: "set",
+    });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "unregister" });
 
     const replacementTreeState = await loadTreeStateFile(treeConfigFilePath);
 
@@ -627,9 +690,9 @@ test.test("serializes guarded attention with metadata configuration changes", as
   try {
     await writeTreeConfigFile(treeConfigFilePath, treeConfig);
     await registerTreeNodeSession(treeConfigFilePath, "shell", reporter.sessionId);
-    await setTreeNodeActivity(treeConfigFilePath, "shell", { ...reporter, action: "register" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, activity: "register" });
 
-    await reportTreeNodeAttention(treeConfigFilePath, "shell", { ...reporter, action: "register" });
+    await reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, attention: "register" });
 
     const configurationTransaction = mutateTreeConfigFile(treeConfigFilePath, async (currentTreeConfig) => {
       markConfigurationStarted();
@@ -644,12 +707,12 @@ test.test("serializes guarded attention with metadata configuration changes", as
 
     await configurationStarted;
 
-    const activityTransaction = setTreeNodeActivity(treeConfigFilePath, "shell", {
+    const activityTransaction = reportTreeNodeState(treeConfigFilePath, "shell", {
       ...reporter,
-      action: "idle",
-      needsAttention: true,
+      activity: "idle",
+      attention: "set",
     });
-    const attentionTransaction = reportTreeNodeAttention(treeConfigFilePath, "shell", { ...reporter, action: "set" });
+    const attentionTransaction = reportTreeNodeState(treeConfigFilePath, "shell", { ...reporter, attention: "set" });
     const rejectedAttentionTransaction = assert.rejects(attentionTransaction, /does not match/);
     const rejectedActivityTransaction = assert.rejects(activityTransaction, /does not match/);
     const earlyActivityResult = await Promise.race([

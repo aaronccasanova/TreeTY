@@ -6,7 +6,7 @@ import {
   getTreeNodeActivity,
   loadTreeStateFile,
   registerTreeNodeSession,
-  setTreeNodeActivity,
+  reportTreeNodeState,
   setTreeNodeAttention,
   treeTYNodeIdEnvironmentName,
   treeTYSessionIdEnvironmentName,
@@ -1032,8 +1032,8 @@ export class VscodeTerminalHost implements TerminalHost {
   }
 
   private async clearExplicitActivity(nodeId: string, activity: TreeNodeActivity): Promise<void> {
-    await setTreeNodeActivity(this.configFilePath, nodeId, {
-      action: "unregister",
+    await reportTreeNodeState(this.configFilePath, nodeId, {
+      activity: "unregister",
       sessionId: activity.sessionId,
       reporterId: activity.reporterId,
       processId: activity.processId,

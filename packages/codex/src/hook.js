@@ -1,6 +1,8 @@
 import * as childProcess from "node:child_process";
 import * as url from "node:url";
 
+import { runTerminalEvent } from "./terminal.js";
+
 /**
  * @typedef {{
  *   cwd: string,
@@ -23,7 +25,7 @@ const setupPrompts = new Set(["$treety-codex:treety-setup", "$treety-setup", "/t
  *   runCommand?: (commandArguments: string[]) => string,
  * }} [options]
  */
-export function runCodexHook(input, options = {}) {
+export async function runCodexHook(input, options = {}) {
   const action = getIntegrationAction(input);
   const environment = options.environment ?? process.env;
   const response = input.hook_event_name === "Stop" ? {} : undefined;
@@ -39,17 +41,17 @@ export function runCodexHook(input, options = {}) {
   try {
     if (!input.session_id) throw new Error("Missing Codex session ID.");
 
-    // The POSIX hook uses exec, so the parent survives the individual hook invocation.
-    const commandArguments = [
-      "integration", "codex", action, "--reporter", input.session_id, "--pid", String(process.ppid),
-    ];
-
-    if (action === "link" || action === "start") {
-      commandArguments.push("--cwd", input.cwd, "--", "codex", "resume", input.session_id);
-    }
-
-    const runCommand = options.runCommand ?? runTreeTY;
-    const message = runCommand(commandArguments);
+    const message = await runTerminalEvent({
+      key: "codex",
+      action,
+      sessionId: input.session_id,
+      hostSessionId: environment.TREETY_SESSION_ID,
+      // The POSIX hook uses exec so the parent survives each invocation.
+      processId: String(process.ppid),
+      cwd: input.cwd,
+      command: ["codex", "resume", input.session_id],
+      runCommand: options.runCommand ?? runTreeTY,
+    });
 
     if (action === "link") return { decision: "block", reason: message };
   } catch (error) {
@@ -85,7 +87,7 @@ function getIntegrationAction(input) {
 }
 
 /** @param {string[]} commandArguments */
-function runTreeTY(commandArguments) {
+export function runTreeTY(commandArguments) {
   const commandResult = childProcess.spawnSync("treety", commandArguments, {
     encoding: "utf8",
     timeout: 2500,
@@ -110,7 +112,7 @@ async function main() {
     throw new Error("Codex hook input must be a JSON object.");
   }
 
-  const output = runCodexHook(input);
+  const output = await runCodexHook(input);
 
   if (output !== undefined) process.stdout.write(`${JSON.stringify(output)}\n`);
 }

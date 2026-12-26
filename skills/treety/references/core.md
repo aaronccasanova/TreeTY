@@ -101,8 +101,10 @@ Do not add VS Code imports, terminal-emulator assumptions, or host-specific path
 
 Use `setTreeNodeAttention` with a terminal or group ID to mark or clear attention. A group targets all current descendant terminals in one state update. Pass `{ id, kind }` to guard against a stale selection. Session-specific attention remains terminal-only.
 
-Use `registerTreeNodeSession` and `clearTreeNodeSession` to register and retire host runtime sessions. Use `setTreeNodeActivity` for explicit `register`, `busy`, `idle`, and `unregister` operations. The generic metadata pointer guard can require that the reporter ID still matches current integration metadata. Busy clears attention atomically, and idle can set attention atomically. Activity writes must preserve independent attention. Read through `getTreeNodeActivity` with the exact runtime session ID, rather than treating persisted activity as authoritative without its session and metadata guards.
+Use `registerTreeNodeSession` and `clearTreeNodeSession` to register and retire host runtime sessions. Read activity through `getTreeNodeActivity` with the exact session ID so its metadata guard is checked.
 
-Pass `preserveAttention: true` on each busy report to leave existing marks alone. Use `reportTreeNodeAttention` with `register`, `set`, `clear`, and `unregister` to manage attention independently of activity. Each registration has its own process and metadata guards within the host session.
+Use `reportTreeNodeState` with `activity` (`register`, `busy`, `idle`, `unregister`), `attention` (`register`, `set`, `clear`, `unregister`), or both. Each has its own reporter and optional metadata guard. Both changes apply together. Omitted signals stay unchanged. To mark work busy and clear attention, register both and pass `activity: "busy", attention: "clear"`.
+
+Use `configureTreeNodeFile` with `sessionId` and `expectedRevision` from `getTreeNodeRevision` for guarded changes to a terminal. Set `metadataPath` to edit one metadata subtree alongside startup settings.
 
 Do not infer attention from the presence of a `state.nodes` entry. Check `needsAttention`. Runtime sessions can exist without attention. Multiple sessions under one node support independent native terminals across windows.

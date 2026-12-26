@@ -22,7 +22,7 @@ test.test("command help is scoped, supports aliases, and needs no configuration"
   const cliFixture = await createCliFixture(testContext);
 
   for (const commandName of [
-    "init", "list", "add", "rename", "show", "configure", "metadata", "integration", "activity",
+    "init", "list", "add", "rename", "show", "configure", "metadata", "report",
     "attention", "uri", "current", "move", "remove", "config", "version", "ls", "rm",
   ]) {
     assert.equal(await runCli([commandName, "--help"], cliFixture.runCliOptions), 0);
@@ -109,6 +109,8 @@ test.test("missing option values fail without consuming flags or changing either
     ["move", "shell", "--parent", "-g"],
     ["configure", "shell", "--cwd", "-g"],
     ["configure", "shell", "--env", "--json"],
+    ["configure", "shell", "--if-revision", "--clear-command"],
+    ["configure", "shell", "--metadata-path", "--clear-metadata"],
     ["remove", "--node", "--global", "--yes"],
     ["configure", "shell", "--cwd"],
     ["remove", "shell", "--yes=false"],
@@ -216,7 +218,7 @@ test.test("JSON receipts return generated IDs and each committed config mutation
   assert.deepEqual(cliFixture.errors, []);
 });
 
-test.test("attention reports leave activity alone and busy can preserve manual marks", async (testContext) => {
+test.test("independent reporters preserve omitted signals and manual marks", async (testContext) => {
   const cliFixture = await createCliFixture(testContext);
   const activityArguments = ["--reporter", "builder", "--pid", "123"];
   const reportArguments = ["--reporter", "review", "--pid", "456", "--session", "host-session", "--json"];
@@ -229,8 +231,8 @@ test.test("attention reports leave activity alone and busy can preserve manual m
 
   for (const commandArguments of [
     ["attention", "set"],
-    ["activity", "register", ...activityArguments],
-    ["activity", "busy", ...activityArguments, "--attention", "preserve"],
+    ["report", "--activity", "register", ...activityArguments],
+    ["report", "--activity", "busy", ...activityArguments],
   ]) {
     assert.equal(await runCli(commandArguments, cliFixture.runCliOptions), 0);
   }
@@ -245,7 +247,7 @@ test.test("attention reports leave activity alone and busy can preserve manual m
     const metadataGuard = action === "register" ? ["--metadata-path", "/owner"] : [];
 
     assert.equal(await runCli([
-      "attention", "report", action, ...reportArguments, ...metadataGuard,
+      "report", "--attention", action, ...reportArguments, ...metadataGuard,
     ], cliFixture.runCliOptions), 0);
 
     const receipt = JSON.parse(cliFixture.messages.at(-1) ?? "");
@@ -260,17 +262,243 @@ test.test("attention reports leave activity alone and busy can preserve manual m
     assert.deepEqual(receipt.state, (await loadTreeStateFile(cliFixture.treeConfigFilePath)).nodes.shell);
   }
 
-  assert.equal(await runCli(["activity", "busy", ...activityArguments], cliFixture.runCliOptions), 0);
-  assert.equal((await loadTreeStateFile(cliFixture.treeConfigFilePath)).nodes.shell?.needsAttention, undefined);
+  assert.equal(await runCli(["report", "--activity", "idle", ...activityArguments], cliFixture.runCliOptions), 0);
+  assert.equal((await loadTreeStateFile(cliFixture.treeConfigFilePath)).nodes.shell?.needsAttention, true);
   assert.deepEqual(cliFixture.errors, []);
+});
+
+test.test("reports validate both owners and the metadata snapshot before changing either signal", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+  const reporterArguments = ["report", "--reporter", "builder", "--pid", "parent", "--json"];
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["add", "terminal", "Build", "--id", "shell"], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+
+  assert.equal(await runCli([
+    ...reporterArguments, "--activity", "register", "--attention", "register", "--if-metadata", "null",
+  ], cliFixture.runCliOptions), 0);
+  assert.equal(JSON.parse(cliFixture.messages.at(-1) ?? "").state.sessions["host-session"].activity.processId, process.ppid);
+
+  const metadata = '{"owner":"builder","mode":"fast"}';
+
+  assert.equal(await runCli(["metadata", "set", metadata], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    ...reporterArguments, "--activity", "busy", "--attention", "set", "--if-metadata", '{"mode":"fast","owner":"builder"}',
+  ], cliFixture.runCliOptions), 0);
+
+  const busyState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(busyState.nodes.shell?.needsAttention, true);
+  assert.equal(busyState.nodes.shell?.sessions?.["host-session"]?.activity?.state, "busy");
+  assert.deepEqual(JSON.parse(cliFixture.messages.at(-1) ?? "").state, busyState.nodes.shell);
+
+  assert.equal(await runCli(["metadata", "set-path", "/mode", '"full"'], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    ...reporterArguments, "--activity", "idle", "--attention", "clear", "--if-metadata", metadata,
+  ], cliFixture.runCliOptions), 1);
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), busyState);
+
+  assert.equal(await runCli([
+    "report", "--attention", "register", "--reporter", "review", "--pid", "456",
+  ], cliFixture.runCliOptions), 0);
+
+  const replacementState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(await runCli([
+    ...reporterArguments, "--activity", "idle", "--attention", "clear",
+  ], cliFixture.runCliOptions), 1);
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), replacementState);
+});
+
+test.test("reports can claim missing signals without replacing a current reporter", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+  const reportArguments = ["report", "--reporter", "builder", "--register-if-missing"];
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["add", "terminal", "Build", "--id", "shell"], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+
+  assert.equal(await runCli([...reportArguments, "--pid", "123", "--attention", "set"], cliFixture.runCliOptions), 0);
+
+  const initialTreeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(initialTreeState.nodes.shell?.needsAttention, true);
+  assert.equal(initialTreeState.nodes.shell?.sessions?.["host-session"]?.activity, undefined);
+  assert.equal(await runCli([
+    ...reportArguments, "--pid", "456", "--activity", "busy", "--attention", "clear",
+  ], cliFixture.runCliOptions), 1);
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), initialTreeState);
+
+  assert.equal(await runCli([
+    ...reportArguments, "--pid", "123", "--activity", "busy", "--attention", "clear",
+  ], cliFixture.runCliOptions), 0);
+
+  const updatedTreeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(updatedTreeState.nodes.shell?.needsAttention, undefined);
+  assert.equal(updatedTreeState.nodes.shell?.sessions?.["host-session"]?.activity?.state, "busy");
+});
+
+test.test("report guards can check one metadata value while unrelated settings change", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+  const build = { id: "builder", target: "debug" };
+  const reportArguments = [
+    "report", "--reporter", "builder", "--pid", "123", "--metadata-path", "/build/id",
+    "--if-metadata-at", "/build", "--if-metadata", JSON.stringify(build),
+  ];
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    "add", "terminal", "Build", "--id", "shell", "--metadata", JSON.stringify({ build }),
+  ], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+
+  assert.equal(await runCli(["metadata", "set-path", "/owner", '"team"'], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    ...reportArguments, "--activity", "busy", "--attention", "set", "--register-if-missing",
+  ], cliFixture.runCliOptions), 0);
+
+  const busyState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(busyState.nodes.shell?.needsAttention, true);
+  assert.equal(busyState.nodes.shell?.sessions?.["host-session"]?.activity?.state, "busy");
+  assert.equal(await runCli(["metadata", "set-path", "/build/target", '"release"'], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    ...reportArguments, "--activity", "idle", "--attention", "clear",
+  ], cliFixture.runCliOptions), 1);
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), busyState);
+});
+
+test.test("only explicit path cleanup can unregister a different process", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+  const reportArguments = ["report", "--reporter", "builder", "--metadata-path", "/owner"];
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    "add", "terminal", "Build", "--id", "shell", "--metadata", '{"owner":"builder","other":"builder"}',
+  ], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+  assert.equal(await runCli([
+    ...reportArguments, "--pid", "123", "--attention", "set", "--register-if-missing",
+  ], cliFixture.runCliOptions), 0);
+
+  assert.equal(await runCli([
+    ...reportArguments, "--pid", "456", "--activity", "register", "--attention", "unregister",
+  ], cliFixture.runCliOptions), 0);
+
+  const initialTreeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+
+  assert.equal(initialTreeState.nodes.shell?.sessions?.["host-session"]?.attentionReporter?.processId, 123);
+  assert.equal(await runCli([
+    "report", "--reporter", "stale", "--pid", "456", "--metadata-path", "/owner",
+    "--attention", "unregister", "--unregister-by-path",
+  ], cliFixture.runCliOptions), 1);
+  assert.equal(await runCli([
+    "report", "--reporter", "builder", "--pid", "456", "--metadata-path", "/other",
+    "--attention", "unregister", "--unregister-by-path",
+  ], cliFixture.runCliOptions), 0);
+  assert.deepEqual(await loadTreeStateFile(cliFixture.treeConfigFilePath), initialTreeState);
+
+  assert.equal(await runCli([...reportArguments, "--pid", "456", "--activity", "unregister"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    ...reportArguments, "--pid", "456", "--activity", "busy", "--register-if-missing",
+    "--attention", "unregister", "--unregister-by-path",
+  ], cliFixture.runCliOptions), 0);
+
+  const updatedTreeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
+  const session = updatedTreeState.nodes.shell?.sessions?.["host-session"];
+
+  assert.equal(session?.activity?.state, "busy");
+  assert.equal(session?.activity?.processId, 456);
+  assert.equal(session?.attentionReporter, undefined);
+  assert.equal(updatedTreeState.nodes.shell?.needsAttention, true);
+});
+
+test.test("configure can guard both the live session and the stored node", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["add", "terminal", "Build", "--id", "shell"], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+  assert.equal(await runCli(["show"], cliFixture.runCliOptions), 0);
+
+  const snapshot = cliFixture.messages.at(-1)!;
+  const configureArguments = ["configure", "--if-node", snapshot, "--cwd", "/work", "--json"];
+
+  assert.equal(await runCli([...configureArguments, "--session", "retired"], cliFixture.runCliOptions), 1);
+  assert.equal(await runCli([...configureArguments, "--session", "host-session"], cliFixture.runCliOptions), 0);
+  assert.equal(JSON.parse(cliFixture.messages.at(-1) ?? "").node.cwd, "/work");
+
+  assert.equal(await runCli([
+    "configure", "--session", "host-session", "--if-node", snapshot, "--clear-cwd",
+  ], cliFixture.runCliOptions), 1);
+  assert.equal((await loadTreeConfigFile(cliFixture.treeConfigFilePath)).tree[0]?.cwd, "/work");
+});
+
+test.test("node revisions guard scoped metadata and startup changes in the same write", async (testContext) => {
+  const cliFixture = await createCliFixture(testContext);
+
+  assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli([
+    "add", "terminal", "Build", "--id", "shell", "--metadata", '{"build":{"owner":"team"}}',
+  ], cliFixture.runCliOptions), 0);
+  await registerTreeNodeSession(cliFixture.treeConfigFilePath, "shell", "host-session");
+  assert.equal(await runCli(["show"], cliFixture.runCliOptions), 0);
+
+  const originalNode = cliFixture.messages.at(-1)!;
+
+  assert.equal(await runCli(["show", "--revision"], cliFixture.runCliOptions), 0);
+
+  const snapshot = JSON.parse(cliFixture.messages.at(-1)!);
+
+  assert.equal(typeof snapshot.revision, "string");
+  assert.ok(snapshot.revision);
+  assert.deepEqual(snapshot.node, JSON.parse(originalNode));
+
+  for (const options of [
+    ["--if-revision", snapshot.revision, "--if-node", originalNode],
+    ["--if-revision", snapshot.revision, "--if-revision", snapshot.revision],
+    ["--if-revision", "outdated"],
+    ["--metadata-path", "/build"],
+    ["--metadata-path", "/build", "--metadata-path", "/other", "--metadata", "true"],
+    ["--metadata-path", "invalid", "--clear-metadata"],
+  ]) {
+    assert.equal(await runCli(["configure", ...options, "--cwd", "/unused"], cliFixture.runCliOptions), 1, options.join(" "));
+  }
+
+  assert.equal(await runCli(["show", "--revision"], cliFixture.runCliOptions), 0);
+  assert.deepEqual(JSON.parse(cliFixture.messages.at(-1)!), snapshot);
+  assert.equal(await runCli([
+    "configure", "--if-revision", snapshot.revision, "--metadata-path", "/build/target",
+    "--metadata", '"release"', "--", "make", "release",
+  ], cliFixture.runCliOptions), 0);
+
+  const clearArguments = [
+    "configure", "--session", "host-session", "--metadata-path", "/build/target",
+    "--clear-metadata", "--clear-command", "--if-revision",
+  ];
+
+  assert.equal(await runCli([...clearArguments, snapshot.revision], cliFixture.runCliOptions), 1);
+  assert.equal(await runCli(["show", "--revision"], cliFixture.runCliOptions), 0);
+
+  const updatedSnapshot = JSON.parse(cliFixture.messages.at(-1)!);
+
+  assert.notEqual(updatedSnapshot.revision, snapshot.revision);
+  assert.deepEqual(updatedSnapshot.node.metadata, { build: { owner: "team", target: "release" } });
+  assert.deepEqual(updatedSnapshot.node.command, { executable: "make", args: ["release"] });
+  assert.equal(await runCli([...clearArguments, updatedSnapshot.revision], cliFixture.runCliOptions), 0);
+  assert.equal(await runCli(["show"], cliFixture.runCliOptions), 0);
+  assert.deepEqual(JSON.parse(cliFixture.messages.at(-1)!), snapshot.node);
 });
 
 test.test("reporter commands reject invalid options and terminal targets without writing", async (testContext) => {
   const cliFixture = await createCliFixture(testContext);
   const reporterArguments = ["--reporter", "builder", "--pid", "123"];
 
-  assert.equal(await runCli(["attention", "report", "--help"], cliFixture.runCliOptions), 0);
-  assert.match(cliFixture.messages.at(-1) ?? "", /attention report <register\|set\|clear\|unregister>/);
+  assert.equal(await runCli(["report", "--help"], cliFixture.runCliOptions), 0);
+  assert.match(cliFixture.messages.at(-1) ?? "", /--activity <register\|busy\|idle\|unregister>/);
+  assert.match(cliFixture.messages.at(-1) ?? "", /--attention <register\|set\|clear\|unregister>/);
   assert.equal(await runCli(["init"], cliFixture.runCliOptions), 0);
   assert.equal(await runCli(["add", "group", "Tasks", "--id", "tasks"], cliFixture.runCliOptions), 0);
   assert.equal(await runCli(["add", "terminal", "Build", "--id", "shell"], cliFixture.runCliOptions), 0);
@@ -280,17 +508,33 @@ test.test("reporter commands reject invalid options and terminal targets without
 
   for (const commandArguments of [
     ["attention", "set", ...reporterArguments],
-    ["attention", "report", "register", "--reporter", "builder"],
-    ["attention", "report", "register", "--pid", "123"],
-    ["attention", "report", "register", ...reporterArguments, "--node", "tasks"],
-    ["attention", "report", "register", ...reporterArguments, "--session", "retired"],
-    ["attention", "report", "register", ...reporterArguments, "--attention", "set"],
-    ["attention", "report", "register", ...reporterArguments, "--", "ignored"],
-    ["attention", "report", "busy", ...reporterArguments],
-    ["attention", "report", "set", ...reporterArguments],
-    ["activity", "register", ...reporterArguments, "--attention", "preserve"],
-    ["activity", "idle", ...reporterArguments, "--attention", "preserve"],
-    ["activity", "unregister", ...reporterArguments, "--attention", "preserve"],
+    ["report", ...reporterArguments],
+    ["report", "busy", ...reporterArguments],
+    ["report", "--attention", "register", "--reporter", "builder"],
+    ["report", "--attention", "register", "--pid", "123"],
+    ["report", "--attention", "register", ...reporterArguments, "--node", "tasks"],
+    ["report", "--attention", "register", ...reporterArguments, "--session", "retired"],
+    ["report", "--attention", "register", ...reporterArguments, "--attention", "register"],
+    ["report", "--activity", "register", ...reporterArguments, "--activity", "busy"],
+    ["report", "--attention", "register", ...reporterArguments, "--", "ignored"],
+    ["report", "--attention", "busy", ...reporterArguments],
+    ["report", "--attention", "set", ...reporterArguments],
+    ["report", "--activity", "set", ...reporterArguments],
+    ["report", "--activity", "register", ...reporterArguments, "--attention", "preserve"],
+    ["report", "--activity", "register", ...reporterArguments, "--if-metadata", "{"],
+    ["report", "--activity", "register", ...reporterArguments, "--if-node", "{}"],
+    ["report", "--activity", "register", ...reporterArguments, "--if-metadata-at", "/owner"],
+    [
+      "report", "--activity", "register", ...reporterArguments,
+      "--if-metadata-at", "/owner", "--if-metadata-at", "/other", "--if-metadata", "null",
+    ],
+    ["report", "--activity", "register", ...reporterArguments, "--if-metadata-at", "invalid", "--if-metadata", "null"],
+    ["report", "--attention", "unregister", ...reporterArguments, "--unregister-by-path"],
+    ["report", "--attention", "register", ...reporterArguments, "--unregister-by-path", "--metadata-path", "/owner"],
+    ["report", "--activity", "register", ...reporterArguments, "--register-if-missing"],
+    ["report", "--attention", "unregister", ...reporterArguments, "--register-if-missing"],
+    ["report", "--activity", "register", ...reporterArguments, "--pid", "456"],
+    ["report", "--activity", "register", ...reporterArguments, "--other", "ignored"],
   ]) {
     assert.equal(await runCli(commandArguments, cliFixture.runCliOptions), 1, commandArguments.join(" "));
   }
@@ -317,7 +561,7 @@ test.test("attention and activity JSON receipts contain the returned node state"
 
   for (const action of ["register", "busy", "idle", "unregister"]) {
     assert.equal(await runCli([
-      "activity", action, "--reporter", "reporter", "--pid", "123", "--json",
+      "report", "--activity", action, "--reporter", "reporter", "--pid", "123", "--json",
     ], cliFixture.runCliOptions), 0);
 
     const treeState = await loadTreeStateFile(cliFixture.treeConfigFilePath);
@@ -451,248 +695,6 @@ test.test("the executable preserves stdout, stderr, exit codes, and quoted empty
   assert.match(cliProcessResult.stderr, /^TreeTY: A node ID cannot be empty\.\n$/);
   assert.equal(await fs.readFile(cliFixture.treeConfigFilePath, "utf8"), treeConfigFileContent);
 });
-
-test.test("metadata controls all seven feature combinations without changing a custom launcher", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-
-  for (let mask = 1; mask < 8; mask++) {
-    const features = ["resume", "activity", "attention"].filter((feature, index) => mask & (1 << index));
-    const metadata = { integrations: { example: { sessionId: "current", features } } };
-
-    await fixture.run("configure", "--metadata", JSON.stringify(metadata), "--cwd", "/custom", "--", "launcher");
-    await fixture.run("attention", "set");
-
-    const terminal = await fixture.readTerminal();
-
-    await fixture.report("start", "--cwd", "/different", ...fixture.resume);
-    await fixture.report("busy");
-
-    const busy = await fixture.readState();
-    const session = busy.sessions!["host-session"]!;
-
-    assert.equal(session.activity?.state, features.includes("activity") ? "busy" : undefined);
-    assert.equal(Boolean(session.attentionReporter), features.includes("attention") && !features.includes("activity"));
-    assert.equal(Boolean(busy.needsAttention), !features.includes("attention"));
-
-    if (session.activity) assert.equal(session.activity.metadataPath, "/integrations/example/sessionId");
-
-    await fixture.run("attention", "clear");
-    await fixture.report("request-attention");
-
-    const requested = await fixture.readState();
-
-    assert.equal(Boolean(requested.needsAttention), features.includes("attention"));
-    assert.deepEqual(requested.sessions, busy.sessions);
-
-    await fixture.run("attention", "set");
-    await fixture.report("busy");
-    await fixture.report("idle");
-    assert.equal(Boolean((await fixture.readState()).needsAttention), !features.includes("attention"));
-
-    await fixture.run("attention", "clear");
-    await fixture.report("busy");
-    await fixture.report("complete");
-
-    const complete = await fixture.readState();
-
-    assert.equal(Boolean(complete.needsAttention), features.includes("attention"));
-    assert.equal(complete.sessions!["host-session"]?.activity?.state, features.includes("activity") ? "idle" : undefined);
-
-    await fixture.run("attention", "set");
-    await fixture.report("cancel");
-
-    const cancelled = await fixture.readState();
-
-    assert.equal(Boolean(cancelled.needsAttention), !features.includes("attention"));
-    assert.equal(cancelled.sessions!["host-session"]?.activity?.state, features.includes("activity") ? "idle" : undefined);
-
-    await fixture.report("end");
-    assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
-    assert.deepEqual(await fixture.readTerminal(), terminal);
-  }
-});
-
-test.test("attention requests preserve idle state and independent activity reporters", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-
-  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
-  const idle = await fixture.readState();
-
-  await fixture.report("request-attention");
-  assert.deepEqual(await fixture.readState(), { ...idle, needsAttention: true });
-  await fixture.report("busy");
-  assert.equal((await fixture.readState()).needsAttention, undefined);
-
-  await fixture.report("link", "--cwd", "/work", "--features", "attention", ...fixture.resume);
-  const independent = ["--reporter", "other", "--pid", "432"];
-
-  await fixture.run("activity", "register", ...independent);
-  await fixture.run("activity", "busy", ...independent);
-  const busy = await fixture.readState();
-
-  await fixture.report("request-attention");
-  assert.deepEqual(await fixture.readState(), { ...busy, needsAttention: true });
-  await fixture.report("busy");
-  assert.deepEqual(await fixture.readState(), busy);
-});
-
-test.test("metadata resume fills an empty command only for a matching explicit selection", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-
-  for (const features of [undefined, [], ["resume", "resume"], ["unknown"], null, "activity", ["activity"]]) {
-    const metadata = { integrations: { example: { sessionId: "current", features } } };
-
-    await fixture.run("metadata", "set", JSON.stringify(metadata));
-    await fixture.report("start", "--cwd", "/work", ...fixture.resume);
-    assert.equal((await fixture.readTerminal()).command, undefined);
-
-    const session = (await fixture.readState()).sessions!["host-session"]!;
-
-    assert.equal(Boolean(session.activity), features === undefined || features?.[0] === "activity");
-    await fixture.report("end");
-  }
-
-  await fixture.run("metadata", "set", '{"integrations":{"example":{"sessionId":"other","features":["resume"]}}}');
-  await fixture.report("start", "--cwd", "/work", ...fixture.resume);
-  assert.equal((await fixture.readTerminal()).command, undefined);
-
-  await fixture.run("metadata", "set-path", "/integrations/example/sessionId", '"current"');
-  await fixture.report("start", "--cwd", "/work", ...fixture.resume);
-  const terminal = await fixture.readTerminal();
-
-  assert.deepEqual(terminal.command, { executable: "tool", args: ["resume", "current"] });
-  assert.equal(terminal.cwd, "/work");
-  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
-});
-
-test.test("link and unlink preserve other settings, independent signals, and unowned commands", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-  const independent = ["--reporter", "independent", "--pid", "321"];
-  const metadata = { owner: "team", integrations: { example: { extra: true }, other: { sessionId: "other" } } };
-
-  await fixture.run("metadata", "set", JSON.stringify(metadata));
-  await fixture.run("activity", "register", ...independent);
-  await fixture.run("activity", "busy", ...independent);
-  await fixture.report("link", "--cwd", "/work", "--features", "attention", ...fixture.resume);
-  await fixture.report("busy");
-  await fixture.report("complete");
-  await fixture.report("unlink", ...fixture.resume);
-
-  assert.deepEqual((await fixture.readTerminal()).metadata, metadata);
-  assert.equal((await fixture.readState()).sessions!["host-session"]?.activity?.state, "busy");
-  assert.equal((await fixture.readState()).needsAttention, true);
-
-  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
-  await fixture.report("link", "--cwd", "/elsewhere", "--features", "activity", ...fixture.resume);
-  await fixture.report("unlink", ...fixture.resume);
-
-  assert.equal((await fixture.readTerminal()).cwd, "/work");
-  assert.equal((await fixture.readTerminal()).command?.executable, "tool");
-
-  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
-  await fixture.run("configure", "--", "custom");
-  await fixture.report("unlink", ...fixture.resume);
-  assert.equal((await fixture.readTerminal()).command?.executable, "custom");
-
-  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
-  await fixture.report("unlink", ...fixture.resume);
-  await fixture.report("unlink", ...fixture.resume);
-  assert.equal((await fixture.readTerminal()).command, undefined);
-  assert.equal((await fixture.readState()).needsAttention, true);
-});
-
-test.test("stale callbacks cannot revive or replace reporters, change marks, or unlink a new session", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-
-  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
-  await fixture.report("busy");
-  await fixture.report("end");
-  await fixture.report("request-attention");
-  await fixture.report("complete");
-  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
-  assert.equal((await fixture.readState()).needsAttention, undefined);
-
-  await fixture.report("start");
-  await fixture.report("busy");
-  await fixture.run("metadata", "set-path", "/integrations/example/features", '["attention"]');
-  await fixture.run("integration", "example", "start", "--reporter", "current", "--pid", "222");
-  await fixture.report("request-attention");
-  await fixture.report("complete");
-  await fixture.report("end");
-
-  const replacement = await fixture.readState();
-
-  assert.equal(replacement.sessions!["host-session"]?.activity, undefined);
-  assert.equal(replacement.sessions!["host-session"]?.attentionReporter?.processId, 222);
-  assert.equal(replacement.needsAttention, undefined);
-
-  await fixture.run("metadata", "set-path", "/integrations/example/sessionId", '"replacement"');
-  const terminal = await fixture.readTerminal();
-
-  await fixture.run("integration", "example", "request-attention", "--reporter", "current", "--pid", "222");
-  assert.equal((await fixture.readState()).needsAttention, undefined);
-  await fixture.report("busy");
-  await fixture.report("complete");
-  await fixture.reject("integration", "example", "unlink", ...fixture.reporter, ...fixture.resume);
-
-  assert.deepEqual(await fixture.readTerminal(), terminal);
-  assert.deepEqual(await fixture.readState(), replacement);
-});
-
-test.test("invalid features, incompatible metadata, and stale host sessions fail before linking", async (testContext) => {
-  const fixture = await createIntegrationFixture(testContext);
-  const link = ["integration", "example", "link", ...fixture.reporter, "--cwd", "/work"];
-  const initialTerminal = await fixture.readTerminal();
-
-  for (const features of ["", "activity,activity", "unknown", "resume,", "resume,other"]) {
-    await fixture.reject(...link, "--features", features, ...fixture.resume);
-  }
-
-  await fixture.reject(...link, "--features", "resume", "--features", "activity", ...fixture.resume);
-  await fixture.reject(...link, "--session", "retired", ...fixture.resume);
-  assert.deepEqual(await fixture.readTerminal(), initialTerminal);
-
-  await fixture.run("metadata", "set", '{"integrations":"reserved"}');
-  await fixture.reject(...link, ...fixture.resume);
-  assert.deepEqual((await fixture.readTerminal()).metadata, { integrations: "reserved" });
-  assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
-});
-
-async function createIntegrationFixture(testContext: test.TestContext) {
-  const fixture = await createCliFixture(testContext);
-  const reporter = ["--reporter", "current", "--pid", "111"];
-  const resume = ["--", "tool", "resume", "current"];
-
-  async function run(...commandArguments: string[]) {
-    const exitCode = await runCli(commandArguments, fixture.runCliOptions);
-
-    assert.equal(exitCode, 0, fixture.errors.at(-1));
-  }
-
-  await run("init");
-  await run("add", "terminal", "Shell", "--id", "shell");
-  await registerTreeNodeSession(fixture.treeConfigFilePath, "shell", "host-session");
-
-  return {
-    run,
-    reporter,
-    resume,
-    report: (action: string, ...options: string[]) => run("integration", "example", action, ...reporter, ...options),
-    async reject(...commandArguments: string[]) {
-      assert.equal(await runCli(commandArguments, fixture.runCliOptions), 1);
-    },
-    async readTerminal() {
-      const terminal = getTreeNode(await loadTreeConfigFile(fixture.treeConfigFilePath), "shell");
-
-      if (terminal?.kind !== "terminal") assert.fail("Missing terminal.");
-
-      return terminal;
-    },
-    async readState() {
-      return (await loadTreeStateFile(fixture.treeConfigFilePath)).nodes.shell!;
-    },
-  };
-}
 
 async function createCliFixture(testContext: test.TestContext) {
   const temporaryDirPath = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "treety-cli-regression-")));

@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import * as util from "node:util";
 
 import { formatTreeConfigContent, parseTreeConfigContent } from "./config";
 import {
@@ -6,7 +7,6 @@ import {
   loadDocumentFile,
   mutateDocumentFile,
 } from "./file-storage";
-import { applyTerminalIntegrationEvent, TerminalIntegrationEvent } from "./integration";
 import {
   ResolvedTreeNode,
   JsonValue,
@@ -17,25 +17,19 @@ import {
   TreeConfig,
   TreeNodeConfig,
   TreeState,
-  TreeTerminalConfig,
 } from "./model";
 import { getTreeNode } from "./tree-editor";
 
 type UnknownRecord = Record<string, unknown>;
 
-export type SetTreeNodeActivityOptions = TreeNodeReporter & (
-  | { action: "busy"; preserveAttention?: boolean; needsAttention?: never }
-  | { action: "register" | "idle"; needsAttention?: boolean; preserveAttention?: never }
-  | { action: "unregister"; needsAttention?: never; preserveAttention?: never }
-);
-
-export interface ReportTreeNodeAttentionOptions extends TreeNodeReporter {
-  action: "register" | "set" | "clear" | "unregister";
+export interface TreeNodeReport extends TreeNodeReporter {
+  activity?: "register" | "busy" | "idle" | "unregister";
+  attention?: "register" | "set" | "clear" | "unregister";
+  expectedMetadata?: JsonValue;
+  expectedMetadataPath?: string;
+  registerIfMissing?: boolean;
+  unregisterByPath?: boolean;
 }
-
-type TreeNodeReport =
-  | (SetTreeNodeActivityOptions & { target: "activity" })
-  | (ReportTreeNodeAttentionOptions & { target: "attentionReporter" });
 
 export class TreeStateError extends Error {
   public constructor(message: string) {
@@ -351,9 +345,8 @@ export async function clearTreeNodeSession(
 ): Promise<TreeState> {
   parseReporterIdentifier(sessionId, "sessionId");
 
-  return await mutateTreeStateFile(
+  return await mutateSessionState(
     treeConfigFilePath,
-    () => loadDocumentFile(treeConfigFilePath, parseTreeConfigContent),
     (treeState) => {
       const treeNodeState = getTreeNodeState(treeState, nodeId);
 
@@ -389,87 +382,55 @@ export function getTreeNodeActivity(
   return treeNodeActivity;
 }
 
-export type { TerminalIntegrationEvent } from "./integration";
-
-export async function reportTerminalIntegrationEvent(
-  treeConfigFilePath: string,
-  nodeId: string,
-  event: TerminalIntegrationEvent,
-): Promise<void> {
-  const reporter = parseTreeNodeReporter(event.reporter);
-
-  await mutateDocumentFile(
-    treeConfigFilePath,
-    parseTreeConfigContent,
-    formatTreeConfigContent,
-    async (treeConfig) => {
-      const terminal = assertTerminalNode(treeConfig, nodeId);
-      let updatedTreeConfig = treeConfig;
-
-      await mutateTreeStateFile(treeConfigFilePath, () => treeConfig, (treeState) => {
-        const nodeState = getTreeNodeState(treeState, nodeId);
-        const session = getTreeNodeSessionState(nodeState, reporter.sessionId);
-
-        if (!nodeState || !session) {
-          throw new TreeStateError(`Terminal session "${reporter.sessionId}" is no longer current.`);
-        }
-
-        updatedTreeConfig = applyTerminalIntegrationEvent(treeConfig, terminal, nodeState, session, { ...event, reporter });
-
-        return treeState;
-      });
-
-      return updatedTreeConfig;
-    },
-  );
-}
-
-export async function setTreeNodeActivity(
-  treeConfigFilePath: string,
-  nodeId: string,
-  options: SetTreeNodeActivityOptions,
-): Promise<TreeState> {
-  if (!["register", "busy", "idle", "unregister"].includes(options.action)) {
-    throw new TreeStateError("Activity action must be register, busy, idle, or unregister.");
-  }
-
-  if (options.needsAttention !== undefined) {
-    if (typeof options.needsAttention !== "boolean") {
-      throw new TreeStateError("Activity needsAttention must be boolean.");
-    }
-
-    if (options.action !== "register" && options.action !== "idle") {
-      throw new TreeStateError("Only register and idle accept an attention change.");
-    }
-  }
-
-  if (options.preserveAttention !== undefined && (
-    options.action !== "busy" || typeof options.preserveAttention !== "boolean"
-  )) {
-    throw new TreeStateError("Only busy accepts a boolean preserveAttention option.");
-  }
-
-  return await writeTreeNodeReport(treeConfigFilePath, nodeId, { ...options, target: "activity" });
-}
-
-export async function reportTreeNodeAttention(
-  treeConfigFilePath: string,
-  nodeId: string,
-  options: ReportTreeNodeAttentionOptions,
-): Promise<TreeState> {
-  if (!["register", "set", "clear", "unregister"].includes(options.action)) {
-    throw new TreeStateError("Attention report action must be register, set, clear, or unregister.");
-  }
-
-  return await writeTreeNodeReport(treeConfigFilePath, nodeId, { ...options, target: "attentionReporter" });
-}
-
-async function writeTreeNodeReport(
+export async function reportTreeNodeState(
   treeConfigFilePath: string,
   nodeId: string,
   report: TreeNodeReport,
 ): Promise<TreeState> {
-  // Keep metadata validation and attention updates ordered with config writes.
+  if (report.activity === undefined && report.attention === undefined) {
+    throw new TreeStateError("A report requires activity, attention, or both.");
+  }
+
+  if (report.activity !== undefined && !["register", "busy", "idle", "unregister"].includes(report.activity)) {
+    throw new TreeStateError("Activity must be register, busy, idle, or unregister.");
+  }
+
+  if (report.attention !== undefined && !["register", "set", "clear", "unregister"].includes(report.attention)) {
+    throw new TreeStateError("Attention must be register, set, clear, or unregister.");
+  }
+
+  if ((report.registerIfMissing !== undefined && typeof report.registerIfMissing !== "boolean") ||
+    (report.unregisterByPath !== undefined && typeof report.unregisterByPath !== "boolean")) {
+    throw new TreeStateError("Registration options must be boolean.");
+  }
+
+  if (report.registerIfMissing && !(
+    report.activity === "busy" || report.activity === "idle" ||
+    report.attention === "set" || report.attention === "clear"
+  )) {
+    throw new TreeStateError("registerIfMissing requires a state update.");
+  }
+
+  if (report.unregisterByPath && (report.metadataPath === undefined ||
+    (report.activity !== "unregister" && report.attention !== "unregister"))) {
+    throw new TreeStateError("unregisterByPath requires a metadata path and an unregister operation.");
+  }
+
+  if (report.expectedMetadataPath !== undefined && report.expectedMetadata === undefined) {
+    throw new TreeStateError("A metadata comparison path requires an expected value.");
+  }
+
+  return await mutateSessionState(treeConfigFilePath, (treeState, treeConfig) =>
+    applyTreeNodeReport(treeState, treeConfig, nodeId, report),
+  );
+}
+
+// Session retirement and reports take the config lock first. A guarded config
+// write can check the session without a concurrent close invalidating it.
+async function mutateSessionState(
+  treeConfigFilePath: string,
+  mutate: (treeState: TreeState, treeConfig: TreeConfig) => TreeState,
+): Promise<TreeState> {
   let updatedTreeState: TreeState | undefined;
 
   await mutateDocumentFile(
@@ -480,7 +441,7 @@ async function writeTreeNodeReport(
       updatedTreeState = await mutateTreeStateFile(
         treeConfigFilePath,
         () => treeConfig,
-        (treeState) => applyTreeNodeReport(treeState, treeConfig, nodeId, report),
+        mutate,
       );
 
       return treeConfig;
@@ -614,51 +575,69 @@ function applyTreeNodeReport(
     throw new TreeStateError(`Terminal session "${reporter.sessionId}" is no longer current.`);
   }
 
-  if (report.action !== "register") {
-    const previousReporter = treeNodeSessionState[report.target];
+  if (report.expectedMetadata !== undefined) {
+    const selectedMetadata = getMetadataValue(treeNode, report.expectedMetadataPath ?? "");
 
-    if (
-      previousReporter?.reporterId !== reporter.reporterId ||
-      previousReporter.processId !== reporter.processId ||
-      previousReporter.sessionId !== reporter.sessionId
-    ) {
-      if (report.action === "unregister") return treeState;
+    if (!util.isDeepStrictEqual(selectedMetadata ?? null, report.expectedMetadata)) {
+      throw new TreeStateError("Terminal metadata changed since it was read.");
+    }
+  }
 
+  // Validate both owners before changing either signal. Each can have its own guard.
+  const activityReporter = getReportOwner(treeNode, reporter, report, treeNodeSessionState.activity, report.activity);
+  const attentionReporter = getReportOwner(treeNode, reporter, report, treeNodeSessionState.attentionReporter, report.attention);
+
+  if (activityReporter) {
+    if (report.activity === "unregister") delete treeNodeSessionState.activity;
+    else treeNodeSessionState.activity = { ...activityReporter, state: report.activity === "busy" ? "busy" : "idle" };
+  }
+
+  if (attentionReporter) {
+    if (report.attention === "unregister") delete treeNodeSessionState.attentionReporter;
+    else treeNodeSessionState.attentionReporter = attentionReporter;
+
+    if (report.attention === "set") treeNodeState.needsAttention = true;
+    if (report.attention === "clear") delete treeNodeState.needsAttention;
+  }
+
+  return treeState;
+}
+
+function getReportOwner(
+  treeNode: TreeNodeConfig,
+  reporter: TreeNodeReporter,
+  report: TreeNodeReport,
+  previous: TreeNodeReporter | undefined,
+  action: TreeNodeReport["activity"] | TreeNodeReport["attention"],
+): TreeNodeReporter | undefined {
+  if (action === undefined) return undefined;
+
+  if (action === "unregister") {
+    if (!previous) return undefined;
+    if (reporter.metadataPath !== undefined && previous.metadataPath !== reporter.metadataPath) return undefined;
+
+    if (!report.unregisterByPath) {
+      return previous.reporterId === reporter.reporterId && previous.processId === reporter.processId
+        ? previous
+        : undefined;
+    }
+  } else if (action !== "register" && !(report.registerIfMissing && !previous)) {
+    if (previous?.reporterId !== reporter.reporterId || previous.processId !== reporter.processId) {
       throw new TreeStateError("Reporter is no longer registered for this terminal.");
     }
 
-    if (report.action === "unregister") {
-      delete treeNodeSessionState[report.target];
-
-      return treeState;
-    }
-
-    if (reporter.metadataPath !== undefined && reporter.metadataPath !== previousReporter.metadataPath) {
+    if (reporter.metadataPath !== undefined && reporter.metadataPath !== previous.metadataPath) {
       throw new TreeStateError("Reporter metadata guard cannot change after registration.");
     }
 
-    if (previousReporter.metadataPath !== undefined) reporter.metadataPath = previousReporter.metadataPath;
+    reporter = previous;
   }
 
   if (!getReporterMetadataMatches(treeNode, reporter)) {
     throw new TreeStateError("Reporter does not match the current node metadata.");
   }
 
-  let needsAttention: boolean | undefined;
-
-  if (report.target === "activity") {
-    treeNodeSessionState.activity = { ...reporter, state: report.action === "busy" ? "busy" : "idle" };
-    needsAttention = report.action === "busy" && !report.preserveAttention ? false : report.needsAttention;
-  } else if (report.action === "register") {
-    treeNodeSessionState.attentionReporter = reporter;
-  } else {
-    needsAttention = report.action === "set";
-  }
-
-  if (needsAttention === false) delete treeNodeState.needsAttention;
-  if (needsAttention === true) treeNodeState.needsAttention = true;
-
-  return treeState;
+  return reporter;
 }
 
 function parseTreeNodeActivity(activityValue: unknown): TreeNodeActivity {
@@ -722,26 +701,28 @@ function getReporterMetadataMatches(
   treeNode: TreeNodeConfig | ResolvedTreeNode,
   reporter: TreeNodeReporter,
 ): boolean {
-  if (reporter.metadataPath === undefined) return true;
+  return reporter.metadataPath === undefined || getMetadataValue(treeNode, reporter.metadataPath) === reporter.reporterId;
+}
 
+function getMetadataValue(treeNode: TreeNodeConfig | ResolvedTreeNode, metadataPath: string): JsonValue | undefined {
   let metadataValue = treeNode.metadata;
 
-  for (const metadataPathSegment of parseReporterMetadataPath(reporter.metadataPath)) {
+  for (const metadataPathSegment of parseReporterMetadataPath(metadataPath)) {
     if (
       typeof metadataValue !== "object" ||
       metadataValue === null ||
       !Object.prototype.hasOwnProperty.call(metadataValue, metadataPathSegment)
     ) {
-      return false;
+      return undefined;
     }
 
     metadataValue = (metadataValue as Record<string, JsonValue>)[metadataPathSegment];
   }
 
-  return metadataValue === reporter.reporterId;
+  return metadataValue;
 }
 
-function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeTerminalConfig {
+function assertTerminalNode(treeConfig: TreeConfig, nodeId: string): TreeNodeConfig {
   const treeNode = getTreeNode(treeConfig, nodeId);
 
   if (!treeNode) {

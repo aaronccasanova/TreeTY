@@ -49,10 +49,10 @@ Existing links with only a session ID keep their startup settings and enable bot
 Run these shell commands in the managed terminal with the actual session ID. The first links an existing session, sets its working directory and startup command, and enables both signals. The second removes a matching link and clears only the matching resume command while resume is selected.
 
 ```sh
-treety integration codex link --reporter "$id" --cwd "$PWD" -- codex resume "$id"
-treety integration codex unlink --reporter "$id" -- codex resume "$id"
+node /path/to/TreeTY/packages/codex/src/link.js link "$id"
+node /path/to/TreeTY/packages/codex/src/link.js unlink "$id"
 ```
 
-Add `--features activity` before `--` on link to leave startup and attention alone. See [integration events](../cli/README.md#link-a-terminal-integration) for the shared contract.
+Append `--features activity` to the link command to leave startup and attention alone. This script ships with the plugin. It reads the node revision and updates only the Codex link and selected startup settings. Each hook reads current metadata and sends the chosen signals together with `treety report`. See [how the integrations work](../../docs/integrations/README.md#how-the-boundary-works).
 
 The existing explicit `$treety-codex:treety-setup` skill remains available. Only a trusted, running `UserPromptSubmit` hook can intercept it before model submission. Use metadata or the shell commands above to avoid submitting any prompt.

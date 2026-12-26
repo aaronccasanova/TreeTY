@@ -230,14 +230,16 @@ treety configure <node-id> -- pnpm build
 treety configure <node-id> --clear-command
 ```
 
-Metadata accepts any JSON value and is replaced atomically:
+Use `treety show --revision` to read a JSON object containing `node` and `revision`. Pass the opaque revision to `configure --if-revision <revision>` to reject intervening edits without passing the full node on the command line. The alternative `--if-node <json>` takes the entire JSON from plain `treety show`. Choose one snapshot guard. Use `--session <host-session-id>` alone or with either guard to require a live terminal session.
+
+Metadata accepts any JSON value. To update one value alongside other settings, use `configure --metadata-path <pointer>` with `--metadata <json>` or `--clear-metadata`. Omit the path to replace or clear all metadata on the node.
 
 ```sh
 treety metadata get <node-id>
 treety metadata set <node-id> '{"owner":"platform","tags":["review"]}'
 treety metadata clear <node-id>
-treety metadata set-path <node-id> /integrations/example/id '"example-123"'
-treety metadata clear-path <node-id> /integrations/example/id
+treety metadata set-path <node-id> /build/target '"release"'
+treety metadata clear-path <node-id> /build/target
 ```
 
 Target the same operations in another config explicitly:
@@ -268,16 +270,30 @@ The CLI serializes tree and state changes with shared cooperative locks and atom
 
 Install from a stable local checkout with `pi install /path/to/TreeTY`, using its absolute path. The repository root and `packages/pi` both expose the same extension, so register only one. When switching from npm, remove `npm:@treety/pi` first. Check `pi list` for any other old source and preserve its global/project scope when replacing it. After updating the registered checkout, run `/reload` in each existing Pi session. Source-only updates need no Pi reinstall or build. CLI and VS Code changes still require their own build/install workflow. See the [Pi installation guide](https://github.com/aaronccasanova/TreeTY/blob/main/packages/pi/README.md#install-from-a-local-checkout) for migration and refresh details.
 
-Run `/treety-link` in a managed terminal for resume, activity, and attention. `/treety-setup` is an alias. Select a complete set with `/treety-link --features resume,activity` to skip attention or `/treety-link --features activity` to keep a custom launcher too. The `treety_link` tool accepts an optional array such as `{"features":["activity"]}`. Only resume sets the working directory and startup command. Only attention clears marks on work and sets them on final settlement or successful manual compaction.
+Run `/treety-link` in a managed terminal for resume, activity, and attention. `/treety-setup` is an alias. Select a complete set with `/treety-link --features resume,activity` to skip attention or `/treety-link --features activity` to keep a custom launcher too. The `treety_link` tool accepts an optional array such as `{"features":["activity"]}`. Only resume sets the working directory and startup command. With attention enabled, Pi clears marks when work starts or resumes and sets them for blocking prompts during work, completed runs, and successful manual compaction. Interrupting a run returns it to idle without marking completion.
 
 A custom launcher can set `metadata.integrations.pi` to `{"sessionId":"<pi-session-id>","features":["activity"]}` before starting the matching Pi session. The extension reads live metadata on startup and reload. The terminal environment alone is insufficient. Omitting the feature list enables all features. Recovery leaves startup settings alone.
 
-Use `/treety-unlink` or `treety_unlink` to clear the current link and stop reporting. Omitting resume preserves the command and working directory, even on relink. To remove a managed resume command, unlink while resume is still selected. Unlink refuses another session's link and preserves the terminal, working directory, unrelated settings, attention, and saved conversation. Both link and unlink guard configuration changes with `--if-node`. Update the Pi extension, CLI, and host together before selecting features.
+Use `/treety-unlink` or `treety_unlink` to clear the current link and stop reporting. Omitting resume preserves the command and working directory, even on relink. To remove a managed resume command, unlink while resume is still selected. Unlink refuses another session's link and preserves the terminal, working directory, unrelated settings, attention, and saved conversation. Both link and unlink check the stored node and live terminal session before changing configuration. Update the Pi extension, CLI, and host together before selecting features.
 
-## Activity reporting
+## Report activity and attention
 
-`treety activity <register|busy|idle|unregister> --reporter <id> --pid <process-id>` reports current work from a process inside a registered TreeTY terminal. `TREETY_SESSION_ID` identifies the host's terminal runtime, not a POSIX session. The reporter ID is an opaque integration instance identifier. The PID identifies the reporting process. Use `--metadata-path /integrations/example/sessionId` when the reporter must match current metadata. Register replaces any previous reporter for that runtime. By default the reporter starts idle, busy clears attention, and idle accepts `--attention set` or `--attention clear`. Pass `--attention preserve` on each busy report to leave attention untouched. Unregister removes only the matching reporter and preserves attention. Registration operations are separate from busy/idle work states. These states are TreeTY conventions, not operating-system scheduling states. The protocol reports work without running a process or controlling a live terminal.
+Use `treety report` for updates from a process inside a live TreeTY terminal. Supply `--activity register|busy|idle|unregister`, `--attention register|set|clear|unregister`, or both. Both changes apply in one write. Omitted signals stay unchanged. For manual terminal or group marks, use `treety attention set` or `treety attention clear`.
 
-To manage attention alone, use `treety attention report <register|set|clear|unregister> --reporter <id> --pid <process-id>` with the same runtime and metadata guards. This registration leaves existing activity and shell tracking alone.
+```sh
+treety report --reporter build --pid "$$" --activity register --attention register
+treety report --reporter build --pid "$$" --activity busy --attention set
+treety report --reporter build --pid "$$" --attention clear
+treety report --reporter build --pid "$$" --activity idle
+treety report --reporter build --pid "$$" --activity unregister --attention unregister
+```
+
+The host session defaults to `TREETY_SESSION_ID`. Override it with `--session <host-session-id>`. Activity belongs to the session. Attention belongs to the terminal across sessions. Each session has separate registrations for the two signals. Registration replaces the corresponding reporter. Activity starts idle. Registering and unregistering attention preserve the mark.
+
+Keep `--reporter` and `--pid` stable across calls. Use `--pid parent` when the reporting process launches the CLI directly. Pass `--register-if-missing` with state updates to claim an unregistered signal without replacing another reporter. The same report can unregister the other signal.
+
+Use `--metadata-path /build/id` at registration to require the reporter ID at that JSON Pointer on later updates. Unregistering normally requires the original reporter ID and PID. To retire a previous process's registration, use `--unregister-by-path` with an `unregister` action and the same `--metadata-path`. The current value must match the calling reporter's ID.
+
+Use `--if-metadata <json>` to compare the full metadata snapshot for a single report. Add `--if-metadata-at <pointer>` to compare only the value at that path. A missing value compares as `null`. If a guard fails, read the current value and reconsider the update.
 
 `treety configure <node-id> --activity-animation off` disables the terminal's spinner while preserving activity and attention. Use `on` to enable it or `--clear-activity-animation` to use the global preference. Keep the CLI and host on matching versions to preserve runtime state fields.

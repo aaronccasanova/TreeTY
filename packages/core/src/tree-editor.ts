@@ -43,6 +43,7 @@ export interface UpdateTreeNodeOptions {
   env?: TerminalEnvironmentUpdate;
   metadata?: JsonValue;
   metadataAction?: "replace" | "remove";
+  metadataPath?: string;
   nodeId: string;
   projectDir?: string | null;
   restartPolicy?: RestartPolicy | null;
@@ -229,61 +230,9 @@ export function setTreeNodeMetadataPath(
   treeConfig: TreeConfig,
   nodeId: string,
   metadataPath: string,
-  metadataValue: JsonValue,
+  metadata: JsonValue,
 ): TreeConfig {
-  const metadataPathSegments = parseJsonPointer(metadataPath);
-
-  if (metadataPathSegments.length === 0) {
-    return updateTreeNode(treeConfig, {
-      nodeId,
-      metadata: metadataValue,
-      metadataAction: "replace",
-    });
-  }
-
-  const treeNodeConfig = getTreeNode(treeConfig, nodeId);
-
-  if (!treeNodeConfig) {
-    throw new TreeNodeOperationError(`Tree node "${nodeId}" does not exist.`);
-  }
-
-  const metadata = getMetadataObject(treeNodeConfig.metadata, metadataPath);
-  let metadataParent = metadata;
-
-  for (const metadataPathSegment of metadataPathSegments.slice(0, -1)) {
-    const metadataChild = metadataParent[metadataPathSegment];
-
-    if (metadataChild === undefined) {
-      const metadataChildObject: { [propertyName: string]: JsonValue } = {};
-
-      metadataParent[metadataPathSegment] = metadataChildObject;
-      metadataParent = metadataChildObject;
-
-      continue;
-    }
-
-    if (!isJsonObject(metadataChild)) {
-      throw new TreeNodeOperationError(
-        `Metadata path "${metadataPath}" traverses incompatible value at "${metadataPathSegment}".`,
-      );
-    }
-
-    metadataParent = metadataChild;
-  }
-
-  const metadataPropertyName = metadataPathSegments.at(-1);
-
-  if (metadataPropertyName === undefined) {
-    throw new TreeNodeOperationError(`Metadata path "${metadataPath}" is invalid.`);
-  }
-
-  metadataParent[metadataPropertyName] = metadataValue;
-
-  return updateTreeNode(treeConfig, {
-    nodeId,
-    metadata,
-    metadataAction: "replace",
-  });
+  return updateTreeNode(treeConfig, { nodeId, metadataPath, metadata, metadataAction: "replace" });
 }
 
 export function clearTreeNodeMetadataPath(
@@ -291,56 +240,7 @@ export function clearTreeNodeMetadataPath(
   nodeId: string,
   metadataPath: string,
 ): TreeConfig {
-  const metadataPathSegments = parseJsonPointer(metadataPath);
-
-  if (metadataPathSegments.length === 0) {
-    return updateTreeNode(treeConfig, {
-      nodeId,
-      metadataAction: "remove",
-    });
-  }
-
-  const treeNodeConfig = getTreeNode(treeConfig, nodeId);
-
-  if (!treeNodeConfig) {
-    throw new TreeNodeOperationError(`Tree node "${nodeId}" does not exist.`);
-  }
-
-  if (treeNodeConfig.metadata === undefined) return treeConfig;
-
-  const metadata = getMetadataObject(treeNodeConfig.metadata, metadataPath);
-  let metadataParent = metadata;
-
-  for (const metadataPathSegment of metadataPathSegments.slice(0, -1)) {
-    const metadataChild = metadataParent[metadataPathSegment];
-
-    if (metadataChild === undefined) return treeConfig;
-
-    if (!isJsonObject(metadataChild)) {
-      throw new TreeNodeOperationError(
-        `Metadata path "${metadataPath}" traverses incompatible value at "${metadataPathSegment}".`,
-      );
-    }
-
-    metadataParent = metadataChild;
-  }
-
-  const metadataPropertyName = metadataPathSegments.at(-1);
-
-  if (
-    metadataPropertyName === undefined ||
-    !(metadataPropertyName in metadataParent)
-  ) {
-    return treeConfig;
-  }
-
-  delete metadataParent[metadataPropertyName];
-
-  return updateTreeNode(treeConfig, {
-    nodeId,
-    metadata,
-    metadataAction: "replace",
-  });
+  return updateTreeNode(treeConfig, { nodeId, metadataPath, metadataAction: "remove" });
 }
 
 export function removeTreeNode(
@@ -577,10 +477,12 @@ function getUpdatedTreeNode(
     }
   }
 
-  if (options.metadataAction === "replace") {
-    updatedTreeNodeConfig.metadata = options.metadata;
-  } else if (options.metadataAction === "remove") {
-    delete updatedTreeNodeConfig.metadata;
+  if (options.metadataPath !== undefined && !options.metadataAction) {
+    throw new TreeNodeOperationError("A metadata path requires a value or a removal.");
+  }
+
+  if (options.metadataAction) {
+    updateMetadata(updatedTreeNodeConfig, options.metadataPath ?? "", options.metadataAction, options.metadata);
   }
 
   return updatedTreeNodeConfig;
@@ -687,6 +589,55 @@ function parseJsonPointer(metadataPath: string): string[] {
     .map((metadataPathSegment) =>
       metadataPathSegment.replace(/~1/g, "/").replace(/~0/g, "~"),
     );
+}
+
+function updateMetadata(
+  node: TreeNodeConfig,
+  metadataPath: string,
+  action: "replace" | "remove",
+  value?: JsonValue,
+): void {
+  const segments = parseJsonPointer(metadataPath);
+  const property = segments.pop();
+
+  if (property === undefined) {
+    if (action === "remove") delete node.metadata;
+    else node.metadata = value;
+
+    return;
+  }
+
+  if (action === "remove" && node.metadata === undefined) return;
+
+  const metadata = getMetadataObject(node.metadata, metadataPath);
+  let parent = metadata;
+
+  for (const segment of segments) {
+    const child = Object.hasOwn(parent, segment) ? parent[segment] : undefined;
+
+    if (child === undefined) {
+      if (action === "remove") return;
+
+      const created = {};
+
+      Object.defineProperty(parent, segment, { value: created, enumerable: true, writable: true, configurable: true });
+      parent = created;
+      continue;
+    }
+
+    if (!isJsonObject(child)) {
+      throw new TreeNodeOperationError(
+        `Metadata path "${metadataPath}" traverses incompatible value at "${segment}".`,
+      );
+    }
+
+    parent = child;
+  }
+
+  if (action === "remove") delete parent[property];
+  else Object.defineProperty(parent, property, { value, enumerable: true, writable: true, configurable: true });
+
+  node.metadata = metadata;
 }
 
 function getMetadataObject(

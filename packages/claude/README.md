@@ -24,7 +24,7 @@ A custom launcher can opt in without a slash command. This terminal fragment use
 }
 ```
 
-Launch that session with `claude --resume <claude-session-uuid>` once. The mod runs inside Claude Code, so it can't select the first session before Claude Code starts. TreeTY checks the live metadata against Claude Code's session ID. With resume selected, startup can fill in an empty launch command. Keep a custom launcher by selecting only the signals you want.
+Launch that session with `claude --resume <claude-session-uuid>` once. The mod runs inside Claude Code, so it can't select the first session before Claude Code starts. With resume selected, the mod can fill in an empty launch command for future starts. Keep a custom launcher by selecting only the signals you want.
 
 ## Link the current session
 
@@ -35,6 +35,8 @@ Both commands run locally without a model turn.
 - `/treety-unlink` removes the matching link. Unlink while resume is selected to remove the managed resume command.
 
 **Resume** on an explicit link sets the working directory and startup command to reopen this session with `claude --resume <id>`.
+
+The mod reads the terminal revision with `treety show --revision` and uses it to guard link changes with `treety configure`. Before reporting work, it checks `metadata.integrations.claude` against the current Claude Code session. A single `treety report` updates the selected signals together if the link still matches. Command arguments omit terminal environment values and metadata outside the Claude Code link.
 
 ## Activity and attention
 
