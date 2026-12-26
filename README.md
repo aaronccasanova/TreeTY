@@ -54,7 +54,7 @@ Reload VS Code and create new terminals afterward. This fallback reuses `artifac
 - Serialize tree and local-state mutations with cooperative locks and atomic replacement.
 - Show theme-aware status dots, delayed native activity, and independent attention.
 - Track shell command completion and explicit activity reports with per-terminal animation controls.
-- Resume linked Pi and Codex sessions through optional integrations.
+- Resume linked sessions through [optional integrations](docs/integrations/README.md).
 - Optionally add explicitly configured project directories to VS Code Explorer and Source Control.
 
 ## Architecture
@@ -71,17 +71,7 @@ packages/core
 packages/cli
   local and global configuration discovery
   group and terminal creation
-  list, inspect, configure, rename, order, metadata, attention, and remove commands
-
-packages/pi
-  Publishable TypeScript Pi extension
-  session resume setup and lifecycle attention signaling
-  minimal local Pi API types with no Pi runtime dependency
-
-packages/codex
-  Codex plugin package
-  session resume setup and lifecycle attention signaling
-  dependency-free lifecycle hook and setup command
+  tree editing, metadata, manual attention, and terminal reports
 
 packages/vscode
   TreeDataProvider adapter
@@ -90,19 +80,9 @@ packages/vscode
   tree management commands and native workspace integration
 ```
 
-The core package controls behavior. A host adapter controls rendering, process creation, persistence discovery, and user interaction. This boundary leaves room for another IDE, an external-terminal bridge, or a standalone application without changing the tree model.
+Core owns the terminal tree, session lifecycle, and state. The CLI exposes those operations to scripts. A host adapter creates processes, renders the tree, and handles user interaction.
 
-## Agent skill
-
-TreeTY includes an agent skill for managing terminal trees through the CLI, understanding how CLI changes synchronize with VS Code, and building integrations with the core package.
-
-Install it from this repository with the open `skills` CLI:
-
-```sh
-npx skills add aaronccasanova/TreeTY --skill treety
-```
-
-Add `--global` to make the skill available across projects. The installer can target Codex, Claude Code, Cursor, and other compatible agents.
+Terminal status describes the session lifecycle. Activity describes work in that session. Attention marks a terminal for review, even after the session ends. Each integration decides how its events map to these independent signals. Core and the CLI never infer a workflow from a command name or a metadata key.
 
 ## Terminal links
 
@@ -138,7 +118,7 @@ treety list
 treety rename api-server "Development API"
 treety configure api-server --project-dir ../.. --env PORT=3000
 treety metadata set api-server '{"owner":"platform","tags":["api"]}'
-treety metadata set-path api-server /integrations/example/id '"example-123"'
+treety metadata set-path api-server /build/id '"example-123"'
 treety configure api-server -- pnpm dev
 treety move api-server --before api-shell
 treety attention set api-server
@@ -270,32 +250,13 @@ VS Code reports the same close reason for its trash action and a terminal transf
 
 Historical terminals with neither creation identity nor a recovery token cannot be recovered automatically. Missing or corrupt records limit duplicate prevention. TreeTY uses the shared filesystem path supplied by the Node extension host, including storage with `file` or `vscode-userdata` URIs. If that path is unavailable, the tree remains usable and new launches are blocked. See [terminal recovery](packages/vscode/README.md#recover-terminals-after-reload) for storage scope, asynchronous title recovery, and unavailable-storage behavior.
 
-## Pi integration
+## Optional integrations
 
-Install the Pi extension from a stable local TreeTY checkout using its absolute path:
+A terminal can be busy and need attention at the same time. For example, a build might ask for a decision while other jobs continue. Use [terminal reports](packages/cli/README.md#report-activity-and-attention) to set either signal or both in one write. Omit a signal to leave it unchanged.
 
-```sh
-pi install /path/to/TreeTY
-```
+See the [integration guide](docs/integrations/README.md) for setup, session linking, and [how each integration reports activity and attention](docs/integrations/activity-and-attention.md).
 
-Pi loads the extension directly from that checkout. After pulling source changes, run `/reload` in each existing Pi session, or start a new session. No Pi package reinstall or build is needed for source-only updates. See the [Pi installation guide](packages/pi/README.md#install-from-a-local-checkout) for migration from npm, alternate sources, and the separate CLI/VS Code refresh requirements.
-
-Run `/treety-link` inside a TreeTY terminal to resume the current Pi session, show activity, and mark completion. Pass `/treety-link --features resume,activity` to skip attention, or `/treety-link --features activity` to keep a custom launcher as well. Each call replaces the selection. The `treety_link` tool accepts an optional array such as `{"features":["activity"]}`. `/treety-setup` remains an alias.
-
-Use `/treety-unlink` or `treety_unlink` to remove the link while keeping the terminal, custom startup settings, and conversation. Update the Pi extension, CLI, and host together before selecting features. See the [Pi guide](packages/pi/README.md#link-and-unlink-sessions) for feature behavior and [custom launcher metadata](packages/pi/README.md#use-a-custom-launcher).
-
-## Codex integration
-
-Add this repository as a Codex marketplace, then install the TreeTY Codex plugin:
-
-```sh
-codex plugin marketplace add aaronccasanova/TreeTY --ref main
-codex plugin add treety-codex@treety
-```
-
-After trusting the plugin hooks, select `$treety-codex:treety-setup` from the `$` menu inside a TreeTY terminal. Codex validates slash commands before `UserPromptSubmit`, so the plugin registers a minimal explicit-only skill that the hook intercepts without sending the submission to the model.
-
-The setup hook stores the current Codex session ID at `/integrations/codex/sessionId`, configures the terminal to start with `codex resume <session-id>`, and captures Codex's current working directory. The plugin clears attention on `UserPromptSubmit` and sets it on `Stop` or `PostCompact`. Each event reads current TreeTY metadata first, so replacing the linked session disables signaling from the old session.
+## Workspace directories
 
 Opening a terminal can also add its explicitly configured project directory to the VS Code workspace. This makes the directory visible in Explorer and lets VS Code's native Source Control integration discover its repository. `TreeTY: Explorer Directory Sync` defaults to `never` and also supports `prompt` or `always`. Every group and terminal exposes an explicit Add directory to VS Code workspace action. Terminal actions prefer a configured project directory, then the live current working directory, then a configured working directory. Groups without their own directory offer a filterable list of resolved descendant directories. Directory configuration uses the same filterable path field and collects every live descendant CWD for groups. The confirmation shows the exact absolute path before changing the workspace.
 
@@ -339,7 +300,7 @@ This builds the required core package and extension, then writes an artifact suc
 
 Use `pnpm package` for `artifacts/treety-<version>.vsix`, or `pnpm package:pre-release` for a Marketplace pre-release artifact. Neither command installs the extension or publishes anything.
 
-Keep adding Changesets for shipped changes. Local builds do not require merging the generated `Version Packages` PR. Merge that PR when a published release is wanted. The core library, CLI, Pi integration, Codex integration, and VS Code extension remain independently versioned.
+Keep adding Changesets for shipped changes. Local builds do not require merging the generated `Version Packages` PR. Merge that PR when a published release is wanted. The core library, CLI, optional integrations, and VS Code extension remain independently versioned.
 
 VS Code pre-releases use odd minor versions (`0.1.x`, `0.3.x`, etc). Stable releases use even minor versions (`0.2.x`, `0.4.x`, etc). Pre-release status is stored in the VSIX manifest rather than a SemVer suffix.
 

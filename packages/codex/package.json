@@ -2,7 +2,7 @@
   "name": "@treety/codex",
   "version": "0.1.1",
   "private": true,
-  "description": "Connect Codex sessions to TreeTY terminal resume and attention state.",
+  "description": "Connect Codex sessions to TreeTY terminal resume, activity, and attention state.",
   "license": "MIT",
   "keywords": [
     "codex-plugin",

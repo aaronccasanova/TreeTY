@@ -1,7 +1,7 @@
 {
   "name": "treety-codex",
   "version": "0.1.1",
-  "description": "Resume Codex sessions in TreeTY terminals and synchronize attention state.",
+  "description": "Resume Codex sessions in TreeTY terminals and report activity and attention.",
   "author": {
     "name": "TreeTY",
     "url": "https://github.com/aaronccasanova/TreeTY"
@@ -17,7 +17,7 @@
   "interface": {
     "displayName": "TreeTY Codex",
     "shortDescription": "Resume Codex sessions from TreeTY terminals",
-    "longDescription": "Link a Codex session to its TreeTY terminal, resume it automatically, and synchronize durable attention state.",
+    "longDescription": "Link a Codex session to its TreeTY terminal, resume it automatically, and report activity and attention.",
     "developerName": "TreeTY",
     "category": "Developer tools",
     "capabilities": [

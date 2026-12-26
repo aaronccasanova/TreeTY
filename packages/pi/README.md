@@ -30,7 +30,7 @@ The Pi extension currently has no runtime package dependencies and does not impo
 
 ## Link and unlink sessions
 
-Run `/treety-link` in Pi inside a TreeTY terminal. By default, TreeTY resumes the session, shows its activity, and marks completion. Use `--features` to choose exactly what to enable.
+Run `/treety-link` in Pi inside a TreeTY terminal. By default, TreeTY resumes the session, shows its activity, and requests attention for blocking prompts during work and for completed runs. Use `--features` to choose exactly what to enable.
 
 | Command | Behavior |
 | --- | --- |
@@ -48,9 +48,11 @@ The `treety_link` tool takes the same selection as an optional array, for exampl
 
 - **Resume** sets the terminal's working directory to Pi's current directory and replaces its startup command with `pi --session <session-id>`. It leaves `restartPolicy` alone. Omitting resume leaves the working directory and startup command untouched, even if a previous link set them. To remove a managed resume command, unlink before switching features.
 - **Activity** shows busy during a run, including tools, retries, queued follow-ups, and automatic compaction. Pi reports idle on final `agent_settled` and while waiting for input. On Pi versions with UI prompt events, a blocking dialog temporarily shows idle. Manual `/compact` stays busy until it finishes, fails, or is cancelled.
-- **Attention** clears the mark when work starts and sets it on final settlement or successful manual compaction. A dialog or intermediate `agent_end` does not mark completion. When you omit attention, Pi leaves manual marks alone throughout the run.
+- **Attention** clears the mark when work starts or resumes. A blocking extension dialog during work requests attention until it closes. Opening a dialog while Pi is at rest leaves attention alone. Pi marks completed runs and successful manual compaction. An interrupted run (`agent_settled` with `aborted: true`) returns to idle without a completion mark. Intermediate `agent_end` events leave attention unchanged. When you omit attention, Pi preserves manual marks throughout the run.
 
-Pi only reports the features you select. With attention alone, another reporter or the shell can still drive the activity indicator. With resume alone, Pi sends no work or attention reports. When you change features, Pi retires its own previous reporter if needed. It leaves other processes' registrations alone for features you omit.
+Pi maps its events to the signals you select. With both enabled, Pi sends `--activity busy --attention clear` in one `treety report` call when work starts. With attention alone, Pi sends only `--attention clear`, so another process or the shell can still report activity. With resume alone, Pi sends no work or attention reports. Changing features releases Pi's registrations for any signals you drop.
+
+Compare [activity and attention across integrations](../../docs/integrations/activity-and-attention.md).
 
 ### Use a custom launcher
 
@@ -77,10 +79,12 @@ Recovery never rewrites the launch command or directory. If a launcher wants res
 
 Run `/treety-unlink` to remove this session's ID and features and stop its reporter. TreeTY only removes an exact `pi --session <session-id>` command when matching link metadata includes resume. A matching command without that ownership stays in place. Unlink preserves the open terminal, working directory, unrelated settings and metadata, saved conversation, and existing attention. It refuses another session's link and is safe to repeat.
 
-Link and unlink use a single guarded configuration update. If the node changes concurrently, retry after checking the new settings. Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
+Link and unlink read the node with `treety show --revision`. A single `treety configure` call checks the revision and terminal session before updating `/integrations/pi` and any launch settings. This keeps the terminal environment and unrelated metadata out of command arguments. If the node changes concurrently, check the new settings before retrying.
 
-Update the Pi extension, CLI, and host together before selecting features. Older Pi extensions may ignore arguments and overwrite a custom startup command. Older CLIs lack `activity busy --attention preserve` and `attention report`. Older hosts can discard an independent attention registration when saving state. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
+Each report carries the process ID, session ID, and `/integrations/pi/sessionId` guard. Unlink, exit, reload, and session changes retire the matching reporter.
+
+Update the Pi extension, CLI, and host together. This version requires `treety report`. Older Pi extensions use different reporting commands and may ignore feature selections. For VS Code, follow the [local build workflow](../../README.md#install-a-local-build), reload the window, and recreate terminals to pick up the new bundled CLI and environment. Pi's `/reload` only refreshes its own extensions.
 
 The extension uses small local interfaces for the Pi APIs it calls. Pi executes `src/extension.ts` directly, while the package's build and test scripts compile it only for static validation and isolated tests.
 
-The lifecycle handling follows [Pi's extension events](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#extension-events) and was checked against installed Pi 0.85.1 and current upstream source. Older Pi releases without UI prompt events retain turn and compaction signaling. Forced process termination cannot run shutdown hooks, so TreeTY also validates the reporting process and terminal session before using an activity record.
+The lifecycle handling follows [Pi's extension events](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#extension-events) and was checked against the [Pi 1.10.0 event types](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/extensions/types.ts#L999-L1021). Older Pi releases without UI prompt events retain turn and compaction signaling. Forced process termination cannot run shutdown hooks, so TreeTY also validates the reporting process and terminal session before using an activity record.

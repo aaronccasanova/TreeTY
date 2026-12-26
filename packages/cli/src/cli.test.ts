@@ -260,7 +260,7 @@ test.test("targets the current terminal through its injected environment", async
         [
           "metadata",
           "set-path",
-          "/integrations/example/sessionId",
+          "/build/target",
           '"example-session-123"',
         ],
         runCliOptions,
@@ -291,11 +291,7 @@ test.test("targets the current terminal through its injected environment", async
     assert.deepEqual(shellNode?.metadata, {
       owner: "platform",
       tags: ["cli"],
-      integrations: {
-        example: {
-          sessionId: "example-session-123",
-        },
-      },
+      build: { target: "example-session-123" },
     });
     assert.deepEqual(
       shellNode?.kind === "terminal" ? shellNode.command : undefined,
@@ -326,7 +322,7 @@ test.test("targets the current terminal through its injected environment", async
     );
     assert.equal(
       await runCli(
-        ["metadata", "clear-path", "/integrations/example/sessionId"],
+        ["metadata", "clear-path", "/build/target"],
         runCliOptions,
       ),
       0,
@@ -647,20 +643,30 @@ test.test("reports guarded activity with terminal context and atomic attention",
     ], runCliOptions), 0);
     await registerTreeNodeSession(treeConfigFilePath, "shell", "host-session");
 
-    assert.equal(await runCli(["activity", "register", ...reporterArguments], runCliOptions), 0);
-    assert.equal(await runCli(["activity", "busy", ...reporterArguments], runCliOptions), 0);
-    assert.equal(await runCli(["activity", "idle", ...reporterArguments, "--attention", "set"], runCliOptions), 0);
+    assert.equal(await runCli([
+      "report", ...reporterArguments, "--activity", "register", "--attention", "register",
+    ], runCliOptions), 0);
 
-    const completedTreeState = await loadTreeStateFile(treeConfigFilePath);
+    for (const [activity, attention] of [
+      ["busy", "set"], ["idle", "clear"], ["busy", "clear"], ["idle", "set"],
+    ] as const) {
+      assert.equal(await runCli([
+        "report", ...reporterArguments, "--activity", activity, "--attention", attention,
+      ], runCliOptions), 0);
 
-    assert.equal(completedTreeState.nodes.shell?.needsAttention, true);
-    assert.equal(completedTreeState.nodes.shell?.sessions?.["host-session"]?.activity?.state, "idle");
-    assert.equal(await runCli(["activity", "busy", ...reporterArguments], runCliOptions), 0);
-    assert.equal((await loadTreeStateFile(treeConfigFilePath)).nodes.shell?.needsAttention, undefined);
-    assert.equal(await runCli(["activity", "idle", ...reporterArguments, "--attention", "set"], runCliOptions), 0);
+      const treeState = await loadTreeStateFile(treeConfigFilePath);
+
+      assert.equal(treeState.nodes.shell?.sessions?.["host-session"]?.activity?.state, activity);
+      assert.equal(Boolean(treeState.nodes.shell?.needsAttention), attention === "set");
+    }
+
     assert.equal(await runCli(["metadata", "clear"], runCliOptions), 0);
-    assert.equal(await runCli(["activity", "busy", ...reporterArguments], runCliOptions), 1);
-    assert.equal(await runCli(["activity", "unregister", ...reporterArguments], runCliOptions), 0);
+    assert.equal(await runCli([
+      "report", ...reporterArguments, "--activity", "busy", "--attention", "clear",
+    ], runCliOptions), 1);
+    assert.equal(await runCli([
+      "report", ...reporterArguments, "--activity", "unregister", "--attention", "unregister",
+    ], runCliOptions), 0);
 
     assert.deepEqual((await loadTreeStateFile(treeConfigFilePath)).nodes.shell, {
       needsAttention: true,
@@ -668,23 +674,23 @@ test.test("reports guarded activity with terminal context and atomic attention",
     });
 
     for (const invalidArguments of [
-      ["activity", "register", "--reporter", "reporter", "--pid", "0"],
-      ["activity", "register", "--reporter", "reporter", "--pid", "1.5"],
-      ["activity", "register", "--reporter", "reporter", "--pid", "1e3"],
-      ["activity", "register", "--reporter", "reporter", "--pid", "9007199254740992"],
-      ["activity", "register", "--reporter", "bad reporter", "--pid", "123"],
-      ["activity", "register", "--reporter", "reporter"],
-      ["activity", "running", ...reporterArguments],
-      ["activity", "register", ...reporterArguments, "--session", "stale"],
-      ["activity", "register", "--reporter", "reporter", "--pid", "123", "--session", "constructor"],
-      ["activity", "register", "--reporter", "reporter", "--pid", "123", "--session", "__proto__"],
-      ["activity", "busy", ...reporterArguments, "--attention", "set"],
-      ["activity", "idle", ...reporterArguments, "--attention", "true"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "0"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "1.5"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "1e3"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "9007199254740992"],
+      ["report", "--activity", "register", "--reporter", "bad reporter", "--pid", "123"],
+      ["report", "--activity", "register", "--reporter", "reporter"],
+      ["report", "--activity", "running", ...reporterArguments],
+      ["report", "--activity", "register", ...reporterArguments, "--session", "stale"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "123", "--session", "constructor"],
+      ["report", "--activity", "register", "--reporter", "reporter", "--pid", "123", "--session", "__proto__"],
+      ["report", "--activity", "busy", ...reporterArguments, "--attention", "preserve"],
+      ["report", "--activity", "idle", ...reporterArguments, "--attention", "true"],
     ]) {
       assert.equal(await runCli(invalidArguments, runCliOptions), 1, invalidArguments.join(" "));
     }
 
-    assert.equal(await runCli(["activity", "register", ...reporterArguments], {
+    assert.equal(await runCli(["report", "--activity", "register", ...reporterArguments], {
       ...runCliOptions,
       environment: { [treeTYNodeIdEnvironmentName]: "shell" },
     }), 1);

@@ -43,7 +43,11 @@ const optionDefinitions: Record<string, OptionDefinition> = {
   "shell-arg": { valueName: "value", description: "Add a shell argument (repeatable)" },
   "restart-policy": { valueName: "manual|onOpen", description: "Set the inherited restart policy" },
   "activity-animation": { valueName: "on|off", description: "Set activity animation for a terminal" },
-  "if-node": { valueName: "json", description: "Configure only if the node matches this snapshot" },
+  revision: { description: "Include the node revision for guarded configuration changes" },
+  "if-metadata": { valueName: "json", description: "Require metadata to match this JSON snapshot" },
+  "if-metadata-at": { valueName: "pointer", description: "Compare --if-metadata at this JSON Pointer only" },
+  "if-revision": { valueName: "revision", description: "Require the revision from treety show --revision" },
+  "if-node": { valueName: "json", description: "Require the complete node snapshot from treety show" },
   "clear-activity-animation": { description: "Restore the default activity animation" },
   "clear-cwd": { description: "Restore the inherited working directory" },
   "clear-project-dir": { description: "Restore the inherited project directory" },
@@ -51,16 +55,15 @@ const optionDefinitions: Record<string, OptionDefinition> = {
   "clear-restart-policy": { description: "Restore the inherited restart policy" },
   "clear-metadata": { description: "Remove node metadata" },
   "clear-command": { description: "Remove a terminal startup command" },
-  reporter: { valueName: "id", description: "Identify the reporting integration instance" },
-  pid: { valueName: "process-id", description: "PID of the process reporting work" },
-  session: { valueName: "host-session-id", description: "Target a runtime session (defaults to TREETY_SESSION_ID)" },
-  "metadata-path": { valueName: "pointer", description: "Require metadata at this JSON Pointer to equal reporter ID" },
-  attention: { valueName: "set|clear|preserve", description: "Set or clear on register or idle, or preserve on busy" },
+  "register-if-missing": { description: "Register unclaimed signals when reporting values" },
+  "unregister-by-path": { description: "Release reporters at the verified metadata path across PIDs" },
+  reporter: { valueName: "id", description: "Identify the process reporting these values" },
+  pid: { valueName: "process-id|parent", description: "Use a stable PID or the CLI's direct parent" },
+  session: { valueName: "host-session-id", description: "Require a live runtime session for this terminal" },
+  "metadata-path": { valueName: "pointer", description: "Select a JSON Pointer within the node metadata" },
+  activity: { valueName: "register|busy|idle|unregister", description: "Report activity for this session" },
+  attention: { valueName: "register|set|clear|unregister", description: "Report attention for this terminal" },
 };
-
-const reporterOptionNames = [
-  "--config", "--global", "--metadata-path", "--node", "--reporter", "--pid", "--session", "--json",
-];
 
 const commandDefinitions: Record<string, CommandDefinition> = {
   init: {
@@ -97,9 +100,9 @@ const commandDefinitions: Record<string, CommandDefinition> = {
     optionNames: ["--config", "--global", "--node", "--json"],
   },
   show: {
-    usage: ["show [node-id] [--node <node-id>]"],
-    optionNames: ["--config", "--global", "--node"],
-    notes: "Prints the stored node as JSON.",
+    usage: ["show [node-id] [--node <node-id>] [--revision]"],
+    optionNames: ["--config", "--global", "--node", "--revision"],
+    notes: "Prints the stored node as JSON. With --revision, prints an object containing node and revision.",
   },
   configure: {
     usage: ["configure [node-id] [options] [-- <command> [args...]]"],
@@ -118,16 +121,19 @@ const commandDefinitions: Record<string, CommandDefinition> = {
       "--env",
       "--global",
       "--if-node",
+      "--if-revision",
       "--metadata",
+      "--metadata-path",
       "--node",
       "--project-dir",
       "--restart-policy",
+      "--session",
       "--shell",
       "--shell-arg",
       "--unset-env",
       "--json",
     ],
-    notes: "A command after -- sets the terminal startup command. These arguments pass through unchanged.",
+    notes: "A command after -- sets the terminal startup command. These arguments pass through unchanged.\nUse --if-node or --if-revision to guard an update.\nUse --metadata-path with --metadata or --clear-metadata to change just that value.",
   },
   metadata: {
     usage: [
@@ -140,15 +146,14 @@ const commandDefinitions: Record<string, CommandDefinition> = {
     optionNames: ["--config", "--global", "--node", "--json"],
     notes: "get always prints JSON. Mutation commands accept --json for a receipt.",
   },
-  activity: {
-    usage: ["activity <register|busy|idle|unregister> --reporter <id> --pid <pid> [options]"],
-    optionNames: ["--attention", ...reporterOptionNames],
-    notes: "Register starts idle. Busy clears attention unless you pass --attention preserve. Unregister preserves attention.",
-  },
-  "attention report": {
-    usage: ["attention report <register|set|clear|unregister> --reporter <id> --pid <pid> [options]"],
-    optionNames: reporterOptionNames,
-    notes: "Register an independent attention reporter for a terminal session. Set and clear require the same reporter and PID. Activity is unchanged.",
+  report: {
+    usage: ["report [--activity <action>] [--attention <action>] --reporter <id> --pid <process-id|parent> [options]"],
+    optionNames: [
+      "--activity", "--attention", "--register-if-missing", "--unregister-by-path", "--reporter", "--pid",
+      "--session", "--metadata-path", "--if-metadata", "--if-metadata-at",
+      "--config", "--global", "--node", "--json",
+    ],
+    notes: "Supply one or both signals. Omitted signals stay unchanged.\nRegister each signal first or pass --register-if-missing with state updates.\nThe session defaults to TREETY_SESSION_ID.\nWith --metadata-path, the selected value must equal --reporter.",
   },
   attention: {
     usage: ["attention <set|clear> [node-id] [--node <node-id>] [--json]"],
@@ -257,7 +262,7 @@ export function getCommandDefinition(commandName: string): CommandDefinition {
 export function getHelpContent(version: string, commandName?: string): string {
   if (commandName !== undefined) {
     const commandDefinition = getCommandDefinition(commandName);
-    const optionHelpLines = [...commandDefinition.optionNames, "--help"].map((optionName) => {
+    const optionHelpEntries = [...commandDefinition.optionNames, "--help"].map((optionName) => {
       const optionDefinition = optionDefinitions[optionName.slice(2)]!;
       const optionUsage = [
         optionDefinition.short ? `-${optionDefinition.short}, ` : "",
@@ -265,12 +270,16 @@ export function getHelpContent(version: string, commandName?: string): string {
         optionDefinition.valueName ? ` <${optionDefinition.valueName}>` : "",
       ].join("");
 
-      return `  ${optionUsage.padEnd(34)} ${optionDefinition.description}`;
+      return { optionUsage, description: optionDefinition.description };
     });
+    const optionUsageWidth = Math.max(...optionHelpEntries.map((entry) => entry.optionUsage.length));
+    const optionHelpLines = optionHelpEntries.map((entry) =>
+      `  ${entry.optionUsage.padEnd(optionUsageWidth)}  ${entry.description}`,
+    );
     const notes = [commandDefinition.notes];
 
     if (commandName === "attention") {
-      notes.push("For guarded terminal reports, run treety attention report --help.");
+      notes.push("For guarded terminal reports, run treety report --help.");
     }
 
     if (commandDefinition.optionNames.includes("--node")) {

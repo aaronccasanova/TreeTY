@@ -32,15 +32,23 @@ Each local node state can hold `needsAttention: true` and a `sessions` registry 
 
 Host adapters register live sessions with `registerTreeNodeSession(configFilePath, nodeId, sessionId)` and remove closed sessions with `clearTreeNodeSession(...)`. Registering the same session preserves both reporters after recovery. Different windows can register independent sessions for the same node. Hosts must unregister each retired session, including the previous session on restart. No host may clear another window's registry entries merely because it cannot see those terminals.
 
-Use `setTreeNodeActivity(configFilePath, nodeId, options)` with an `action` of `register`, `busy`, `idle`, or `unregister`. Register installs an idle activity reporter. Busy clears attention by default. Pass `preserveAttention: true` on each busy update that should leave manual marks alone. Register and idle preserve attention unless `needsAttention` explicitly changes it.
+Use `reportTreeNodeState(configFilePath, nodeId, report)` for a live terminal. Activity accepts `register`, `busy`, `idle`, or `unregister`. Attention accepts `register`, `set`, `clear`, or `unregister`. Omit either field to preserve that signal and its reporter. Supplying both checks both owners before writing either change.
 
-Use `reportTreeNodeAttention(configFilePath, nodeId, options)` to manage attention independently. Its `register` action claims the session's attention reporter slot. The registered owner can `set` or `clear` the node's mark, then `unregister`. These operations leave activity untouched, even if another process reports work in the same terminal.
+```ts
+const reporter = { sessionId, reporterId: "build", processId: process.pid };
 
-Both APIs require a registered terminal session. Each registration replaces only its own kind of reporter. Later reports must match that reporter's ID and PID and retain any metadata guard. The value at `metadataPath` must still equal `reporterId`. Unregister removes only the matching reporter and preserves attention, including after its metadata guard has been removed.
+await reportTreeNodeState(configFilePath, nodeId, { ...reporter, activity: "register", attention: "register" });
+await reportTreeNodeState(configFilePath, nodeId, { ...reporter, activity: "busy" });
+await reportTreeNodeState(configFilePath, nodeId, { ...reporter, activity: "idle", attention: "set" });
+```
 
-`register` and `unregister` are operations, not activity states. `busy` and `idle` describe reported work under TreeTY's convention, not operating-system scheduling states. `reporterId` is an opaque identifier for the reporting integration instance, not an operating-system user or process owner. `sessionId` identifies the terminal runtime created by a TreeTY host. It is distinct from a [POSIX session ID](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getsid.html). `processId` is the reporting process's [PID](https://pubs.opengroup.org/onlinepubs/9799919799/functions/getpid.html).
+Registration claims the selected signal. Activity starts idle. Registering or unregistering attention preserves the mark. Updates require the current reporter ID, PID, and any registered metadata guard. Set `registerIfMissing` to claim an unregistered signal on the first value update. A normal unregister releases only a matching reporter, even after its metadata has gone away.
 
-Both reporting APIs acquire the config lock before the state lock so metadata guards and attention updates are ordered with config mutations. `getTreeNodeActivity(node, nodeState, sessionId)` validates the guard again when reading. Omitting `sessionId` only selects activity when exactly one session is registered. Hosts use native lifecycle evidence and may check the recorded reporter PID when needed. A PID is supplemental evidence, not a durable session identity.
+An optional `metadataPath` JSON Pointer requires its value to equal the reporter ID. To retire a previous process at that same verified path, pass `unregisterByPath: true` with an unregister operation. For a one-time comparison, set `expectedMetadata` and optionally `expectedMetadataPath`. A missing value compares as `null`.
+
+Reports acquire the config lock before the state lock. `getTreeNodeActivity(node, nodeState, sessionId)` rechecks the metadata guard on read. Omitting `sessionId` selects activity only when exactly one session is registered. Hosts can check process liveness as supporting evidence.
+
+`configureTreeNodeFile(configFilePath, options)` accepts the usual `updateTreeNode` options plus optional `sessionId`, `expectedNode`, and `expectedRevision` guards. Use `getTreeNodeRevision(node)` to compare the stored node without passing its full contents. A `metadataPath` scopes a replacement or removal to one subtree.
 
 `setTreeNodeAttention(configFilePath, target, needsAttention, expectedSessionId?)` accepts a terminal or group ID. A group updates all current descendant terminals in one state transaction and preserves their session and activity records. Group indicators derive from those terminals. Pass `{ id, kind }` to reject a target whose kind changed, or supply `expectedSessionId` for terminal-only shell completion. A retired session cannot update attention.
 
@@ -48,4 +56,4 @@ Both reporting APIs acquire the config lock before the state lock so metadata gu
 
 Terminal configuration also accepts `activityAnimation?: boolean` as a per-terminal visual preference.
 
-Upgrade the core, CLI, host adapter, and reporting integrations together. Older readers can discard the independent attention reporter during a state write. The bundled VS Code CLI stays aligned with its extension.
+Migrate `setTreeNodeActivity` and `reportTreeNodeAttention` to `reportTreeNodeState`. To clear attention when work starts, register both signals and explicitly send `activity: "busy", attention: "clear"`. Upgrade the core, CLI, host adapter, and reporting integrations together. Older readers can discard the independent attention reporter during a state write. The bundled VS Code CLI stays aligned with its extension.

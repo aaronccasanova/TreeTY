@@ -51,7 +51,7 @@ treety add terminal "API server" --id api-server --parent services --cwd api -- 
 treety list
 treety configure <node-id> --project-dir ../.. --env PORT=3000
 treety metadata set <node-id> '{"owner":"platform","tags":["api"]}'
-treety metadata set-path <node-id> /integrations/example/id '"example-123"'
+treety metadata set-path <node-id> /build/target '"release"'
 treety configure <node-id> -- pnpm dev
 treety move <node-id> --before <sibling-id>
 treety attention set api-server
@@ -79,7 +79,20 @@ Use `move --before <sibling-id>` or `move --after <sibling-id>` for explicit ord
 
 Use `treety attention set <node-id>` or `treety attention clear <node-id>` on a terminal or group. An explicit group ID, positional or supplied with `--node`, targets every current terminal in that group and its subgroups in one state update. Empty groups are a no-op. Omitting the ID inside a TreeTY terminal targets only the current terminal.
 
-When a script reads a node before deciding which settings to change, pass that complete node JSON from `treety show` as `configure --if-node <json>`. TreeTY compares the snapshot with the latest node while holding the configuration lock. If any node field changed, the entire configure operation fails without writing. Read the node again and reconsider the intended update before retrying. JSON property order does not matter, and changes to other nodes do not prevent the update.
+## Guard configuration changes
+
+When a script reads a node before deciding what to change, use `treety show --revision`. It returns a JSON object with the stored `node` and an opaque `revision` string. Pass that string to `configure --if-revision` to check the snapshot without putting the node's environment or other settings on the command line.
+
+```sh
+revision="$(treety show --revision | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).revision')" || exit 1
+treety configure --if-revision "$revision" --metadata-path /build/target --metadata '"release"' -- make release
+```
+
+This changes the startup command and one metadata value together. Use `--metadata-path <pointer>` with `--metadata <json>` or `--clear-metadata` to preserve sibling values. Without a path, either operation affects all metadata on that node.
+
+You can also pass the complete JSON from plain `treety show` as `configure --if-node <json>`. That comparison ignores object property order. Choose one snapshot guard per command. TreeTY checks it while holding the configuration lock. If the stored node has changed, the entire update fails without writing. Read the node again and reconsider the update before retrying.
+
+Use `configure --session <host-session-id>` to require a live session for that terminal. This check works alone or with either snapshot guard.
 
 ## Use the CLI from scripts
 
@@ -96,7 +109,7 @@ Every mutation command accepts `--json`. Without it, the existing human-readable
 | `init` | `{ "configFilePath": "...", "config": { ... } }` |
 | `add`, `rename`, `configure`, `move`, and `metadata` mutations | `{ "configFilePath": "...", "node": { ... } }` |
 | `remove` | `{ "configFilePath": "...", "removedNodeIds": ["..."] }` |
-| Terminal `attention` and `activity` | `{ "configFilePath": "...", "nodeId": "...", "state": { ... } }` |
+| Terminal `attention` and `report` | `{ "configFilePath": "...", "nodeId": "...", "state": { ... } }` |
 | Group `attention` | `{ "configFilePath": "...", "nodeId": "...", "terminalNodeIds": ["..."], "needsAttention": true }` |
 
 For group attention, `nodeId` identifies the group. `terminalNodeIds` lists all targeted terminals, including those already in the requested state. `needsAttention` is the requested value. Groups have no stored attention of their own.
@@ -111,44 +124,42 @@ treety remove --node "$NODE_ID" --yes --json
 
 A successful mutation prints one JSON object to stdout. Errors still print `TreeTY: <message>` to stderr and exit with status 1. `--json` does not bypass `remove --yes` or `init --force` confirmation requirements.
 
-## Report terminal activity
+## Report activity and attention
 
-Inside a terminal whose host registers runtime sessions, an integration can report work with its own reporter ID and process ID:
+Use `treety report` in a live terminal to change activity, attention, or both. Omit a flag to leave that signal and its reporter unchanged. When you supply both flags, TreeTY checks both reporters and writes the changes together. For example, a build can ask for attention while it keeps running.
 
 ```sh
-treety activity register --reporter example-run-123 --pid 12345
-treety activity busy --reporter example-run-123 --pid 12345
-treety activity idle --reporter example-run-123 --pid 12345 --attention set
-treety activity unregister --reporter example-run-123 --pid 12345
+treety report --reporter build --pid "$$" --activity register --attention register
+treety report --reporter build --pid "$$" --activity busy --attention clear
+treety report --reporter build --pid "$$" --attention set
+treety report --reporter build --pid "$$" --activity idle
+treety report --reporter build --pid "$$" --activity unregister --attention unregister
 ```
 
-The node and config default to the terminal environment. The host session defaults to `TREETY_SESSION_ID`, or you can pass `--session <host-session-id>`. This is a TreeTY terminal runtime identifier, not a POSIX session ID. Missing or retired host sessions are rejected. `--reporter` identifies this reporting integration instance. `--pid` is the PID of the process reporting work, not the short-lived CLI invocation. The example values above are placeholders.
+| Flag | Actions | Scope |
+| --- | --- | --- |
+| `--activity` | `register`, `busy`, `idle`, `unregister` | One live terminal session |
+| `--attention` | `register`, `set`, `clear`, `unregister` | The terminal node across sessions |
 
-`register` installs an idle activity reporter, replacing the previous activity reporter for that runtime session. `busy` clears attention atomically by default. Pass `--attention preserve` on each busy update that should leave manual marks alone. This option applies to that update only. `idle` and `register` preserve attention unless you pass `--attention set|clear`. `unregister` removes only the matching reporter and preserves attention.
+The config, node, and session default to the terminal environment. Use `--node` and `--session` to select a terminal and its live TreeTY session explicitly. A missing or retired session fails the report. Choose a stable reporter ID and the PID of the process that owns the work. In the example, `$$` identifies the shell. Use `--pid parent` when that process runs the CLI directly.
 
-Pass `--metadata-path <json-pointer>` when registering an integration that stores its reporter ID in node metadata, for example `/integrations/example/sessionId`. TreeTY requires that value to equal `--reporter`, preserves the guard on later busy and idle updates, and validates it again when the host reads activity. Unregister can remove its matching activity after the metadata is removed. An older reporter cannot unregister a replacement reporter or process.
+Each session tracks the two reporters independently. Registering replaces the previous reporter for that signal. Activity starts idle. Registering or unregistering attention preserves the mark. For manual changes to a terminal or group, use `treety attention set` or `treety attention clear`.
 
-Multiple host sessions can report independent activity for the same node, including terminals in different VS Code windows. Attention remains attached to the node.
+After registration, the reporter ID and PID must match to update a signal. Use `--register-if-missing` with `busy`, `idle`, `set`, or `clear` to claim an unregistered signal on the first update. It cannot replace an existing reporter. You can unregister the other signal in the same report.
 
-To override activity animation for one terminal:
+Two optional guards protect reports based on metadata.
+
+- Pass `--metadata-path /build/id` during registration to require the JSON Pointer value to match `--reporter`. TreeTY remembers the path and checks it on subsequent updates. A matching reporter can unregister after the metadata is removed.
+- Pass `--if-metadata "$snapshot"` to compare the full JSON value from `treety metadata get` for one report. To compare only part of the metadata, use `--if-metadata-at /build/target --if-metadata '"release"'`. Changes outside that path do not block the report. A missing value compares as `null`.
+
+By default, unregistering releases only the matching reporter ID and PID. For a process handoff, `--unregister-by-path` allows cleanup across PIDs. Supply an `unregister` action and the original `--metadata-path`. Its current value must match the caller's `--reporter`. Registrations at other paths stay intact.
+
+Migrate `treety activity <action>` to `treety report --activity <action>` and `treety attention report <action>` to `treety report --attention <action>`. To clear a mark when work starts, register both signals and pass `--activity busy --attention clear`. To preserve the mark, omit `--attention`. Update the CLI and host together so older state writers cannot discard reporter fields.
+
+Use the following commands to override activity animation for one terminal.
 
 ```sh
 treety configure <node-id> --activity-animation off
 treety configure <node-id> --activity-animation on
 treety configure <node-id> --clear-activity-animation
 ```
-
-## Report attention independently
-
-Use `attention report` to set or clear a terminal's mark without publishing activity. This works alongside an existing activity reporter and leaves it in place.
-
-```sh
-treety attention report register --reporter review-123 --pid 12345
-treety attention report set --reporter review-123 --pid 12345
-treety attention report clear --reporter review-123 --pid 12345
-treety attention report unregister --reporter review-123 --pid 12345
-```
-
-The terminal, runtime session, and optional `--metadata-path` use the same defaults and checks as activity reports. A new registration replaces the previous attention reporter for that session. Only its current reporter ID and PID can change the mark. Registering and unregistering preserve the mark. For manual changes, keep using `treety attention set` and `treety attention clear`.
-
-Update the CLI and host together before using independent reports. Older state readers can discard the attention reporter when they write the state file.

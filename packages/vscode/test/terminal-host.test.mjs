@@ -1811,7 +1811,7 @@ function createFixture(options = {}) {
     },
     getTreeNodeActivity: () => undefined,
     loadTreeStateFile: async () => ({ version: 1, nodes: {} }),
-    setTreeNodeActivity: async (...arguments_) => { activityClears.push(arguments_); },
+    reportTreeNodeState: async (...arguments_) => { activityClears.push(arguments_); },
   };
   const vscode = {
     TerminalExitReason: { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 },

@@ -1,5 +1,7 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as util from "node:util";
 
 import { formatTreeConfigContent, parseTreeConfigContent } from "./config";
 import {
@@ -7,8 +9,9 @@ import {
   loadDocumentFile,
   mutateDocumentFile,
 } from "./file-storage";
-import { TreeConfig } from "./model";
-import { pruneTreeStateFile } from "./state";
+import { TreeConfig, TreeNodeConfig } from "./model";
+import { loadTreeStateFile, pruneTreeStateFile } from "./state";
+import { getTreeNode, updateTreeNode, UpdateTreeNodeOptions } from "./tree-editor";
 
 const treeTYGitignoreEntries = ["state.json", "*.state.json", "*.lock", ".*.tmp"];
 
@@ -58,6 +61,46 @@ export async function mutateTreeConfigFile<Result = TreeConfig>(
   }
 
   return transactionResult;
+}
+
+export interface ConfigureTreeNodeOptions extends UpdateTreeNodeOptions {
+  sessionId?: string;
+  expectedNode?: unknown;
+  expectedRevision?: string;
+}
+
+export function getTreeNodeRevision(treeNode: TreeNodeConfig): string {
+  return crypto.createHash("sha256").update(JSON.stringify(treeNode)).digest("hex");
+}
+
+export async function configureTreeNodeFile(
+  treeConfigFilePath: string,
+  options: ConfigureTreeNodeOptions,
+): Promise<TreeConfig> {
+  const { nodeId, sessionId, expectedNode, expectedRevision } = options;
+
+  return await mutateTreeConfigFile(treeConfigFilePath, async (treeConfig) => {
+    const node = getTreeNode(treeConfig, nodeId);
+
+    if (!node) throw new Error(`Tree node "${nodeId}" does not exist.`);
+
+    if ((expectedRevision !== undefined && getTreeNodeRevision(node) !== expectedRevision) ||
+      (expectedNode !== undefined && !util.isDeepStrictEqual(JSON.parse(JSON.stringify(node)), expectedNode))) {
+      throw new Error("Tree node changed since it was read. Read it again before configuring.");
+    }
+
+    if (sessionId !== undefined) {
+      // Session retirement takes this same config lock before updating the registry.
+      const treeState = await loadTreeStateFile(treeConfigFilePath);
+      const sessions = Object.hasOwn(treeState.nodes, nodeId) ? treeState.nodes[nodeId]?.sessions : undefined;
+
+      if (node.kind !== "terminal" || !sessions || !Object.hasOwn(sessions, sessionId)) {
+        throw new Error(`Terminal session "${sessionId}" is no longer current.`);
+      }
+    }
+
+    return updateTreeNode(treeConfig, options);
+  });
 }
 
 export async function writeTreeConfigFile(

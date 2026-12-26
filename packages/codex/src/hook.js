@@ -1,235 +1,120 @@
 import * as childProcess from "node:child_process";
 import * as url from "node:url";
 
-const treeTYConfigFileEnvironmentName = "TREETY_CONFIG_FILE";
-const treeTYNodeIdEnvironmentName = "TREETY_NODE_ID";
-const treeTYSetupQualifiedSkillPrompt = "$treety-codex:treety-setup";
-const treeTYSetupSkillPrompt = "$treety-setup";
-const treeTYSetupSlashPrompt = "/treety-setup";
-
-/**
- * @typedef {{ code: number, stderr: string, stdout: string }} CommandResult
- */
+import { runTerminalEvent } from "./terminal.js";
 
 /**
  * @typedef {{
  *   cwd: string,
  *   hook_event_name: string,
- *   prompt?: string,
  *   session_id: string,
+ *   agent_id?: string,
+ *   prompt?: string,
+ *   source?: string,
+ *   tool_name?: string,
+ *   trigger?: string,
  * }} CodexHookInput
  */
 
+const setupPrompts = new Set(["$treety-codex:treety-setup", "$treety-setup", "/treety-setup"]);
+
 /**
- * @typedef {{
+ * @param {CodexHookInput} input
+ * @param {{
  *   environment?: NodeJS.ProcessEnv,
- *   runCommand?: (commandName: string, commandArguments: string[]) => CommandResult,
- * }} RunCodexHookOptions
+ *   runCommand?: (commandArguments: string[]) => string,
+ * }} [options]
  */
-
-/**
- * @param {CodexHookInput} codexHookInput
- * @param {RunCodexHookOptions} [options]
- * @returns {Record<string, unknown> | undefined}
- */
-export function runCodexHook(codexHookInput, options = {}) {
+export async function runCodexHook(input, options = {}) {
+  const action = getIntegrationAction(input);
   const environment = options.environment ?? process.env;
-  const runCommand = options.runCommand ?? runCommandSynchronously;
+  const response = input.hook_event_name === "Stop" ? {} : undefined;
 
-  if (codexHookInput.hook_event_name === "UserPromptSubmit") {
-    if (getPromptIsTreeTYSetup(codexHookInput.prompt)) {
-      return runTreeTYSetup(codexHookInput, environment, runCommand);
-    }
+  if (!action || input.agent_id) return response;
 
-    if (!getEnvironmentIsTreeTY(environment)) return undefined;
-    if (!getSessionIsLinked(codexHookInput.session_id, runCommand)) {
-      return undefined;
-    }
+  if (!environment.TREETY_CONFIG_FILE || !environment.TREETY_NODE_ID || !environment.TREETY_SESSION_ID) {
+    if (action !== "link") return response;
 
-    runTreeTYCommand(runCommand, ["attention", "clear"]);
-
-    return undefined;
-  }
-
-  if (
-    codexHookInput.hook_event_name !== "Stop" &&
-    codexHookInput.hook_event_name !== "PostCompact"
-  ) {
-    return undefined;
-  }
-
-  if (
-    getEnvironmentIsTreeTY(environment) &&
-    getSessionIsLinked(codexHookInput.session_id, runCommand)
-  ) {
-    runTreeTYCommand(runCommand, ["attention", "set"]);
-  }
-
-  if (codexHookInput.hook_event_name === "Stop") return {};
-
-  return undefined;
-}
-
-/** @param {string | undefined} prompt */
-function getPromptIsTreeTYSetup(prompt) {
-  return (
-    prompt === treeTYSetupQualifiedSkillPrompt ||
-    prompt === treeTYSetupSkillPrompt ||
-    prompt === treeTYSetupSlashPrompt
-  );
-}
-
-/**
- * @param {string} codexSessionId
- * @param {(commandName: string, commandArguments: string[]) => CommandResult} runCommand
- */
-export function getSessionIsLinked(codexSessionId, runCommand) {
-  const treeTYCommandResult = runTreeTYCommand(runCommand, [
-    "metadata",
-    "get",
-  ]);
-
-  try {
-    const treeTYNodeMetadata = JSON.parse(treeTYCommandResult.stdout);
-
-    if (!getValueIsRecord(treeTYNodeMetadata)) return false;
-
-    const integrations = treeTYNodeMetadata["integrations"];
-
-    if (!getValueIsRecord(integrations)) return false;
-
-    const codexIntegration = integrations["codex"];
-
-    if (!getValueIsRecord(codexIntegration)) return false;
-
-    return codexIntegration["sessionId"] === codexSessionId;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * @param {CodexHookInput} codexHookInput
- * @param {NodeJS.ProcessEnv} environment
- * @param {(commandName: string, commandArguments: string[]) => CommandResult} runCommand
- * @returns {Record<string, unknown>}
- */
-function runTreeTYSetup(codexHookInput, environment, runCommand) {
-  if (!getEnvironmentIsTreeTY(environment)) {
-    return {
-      decision: "block",
-      reason: "$treety-setup must run inside a TreeTY terminal.",
-    };
+    return { decision: "block", reason: "$treety-setup must run inside a TreeTY terminal." };
   }
 
   try {
-    runTreeTYCommand(runCommand, [
-      "configure",
-      "--cwd",
-      codexHookInput.cwd,
-      "--",
-      "codex",
-      "resume",
-      codexHookInput.session_id,
-    ]);
-    runTreeTYCommand(runCommand, [
-      "metadata",
-      "set-path",
-      "/integrations/codex/sessionId",
-      JSON.stringify(codexHookInput.session_id),
-    ]);
-    runTreeTYCommand(runCommand, ["attention", "clear"]);
+    if (!input.session_id) throw new Error("Missing Codex session ID.");
+
+    const message = await runTerminalEvent({
+      key: "codex",
+      action,
+      sessionId: input.session_id,
+      hostSessionId: environment.TREETY_SESSION_ID,
+      // The POSIX hook uses exec so the parent survives each invocation.
+      processId: String(process.ppid),
+      cwd: input.cwd,
+      command: ["codex", "resume", input.session_id],
+      runCommand: options.runCommand ?? runTreeTY,
+    });
+
+    if (action === "link") return { decision: "block", reason: message };
   } catch (error) {
-    return {
-      decision: "block",
-      reason: getErrorMessage(error),
-    };
+    // Passive hooks must never block a prompt or ask Codex to continue a finished turn.
+    if (action === "link") {
+      return { decision: "block", reason: error instanceof Error ? error.message : String(error) };
+    }
   }
 
-  return {
-    decision: "block",
-    reason:
-      "TreeTY will resume this Codex session and signal when it needs attention.",
-  };
+  return response;
 }
 
-/** @param {NodeJS.ProcessEnv} environment */
-function getEnvironmentIsTreeTY(environment) {
-  return Boolean(
-    environment[treeTYConfigFileEnvironmentName] &&
-      environment[treeTYNodeIdEnvironmentName],
-  );
+/** @param {CodexHookInput} input */
+function getIntegrationAction(input) {
+  switch (input.hook_event_name) {
+    case "SessionStart":
+      return input.source === "compact" ? undefined : "start";
+    case "UserPromptSubmit":
+      return setupPrompts.has(input.prompt ?? "") ? "link" : "busy";
+    case "PostToolUse":
+      return input.tool_name === "request_user_input_async" ? "request-attention" : undefined;
+    case "PreCompact":
+      return input.trigger === "manual" ? "busy" : undefined;
+    case "PostCompact":
+      return input.trigger === "manual" ? "complete" : undefined;
+    case "Stop":
+      return "complete";
+    case "Interrupt":
+      return "idle";
+    case "SessionEnd":
+      return "end";
+  }
 }
 
-/**
- * @param {(commandName: string, commandArguments: string[]) => CommandResult} runCommand
- * @param {string[]} treeTYArguments
- */
-function runTreeTYCommand(runCommand, treeTYArguments) {
-  const treeTYCommandResult = runCommand("treety", treeTYArguments);
-
-  if (treeTYCommandResult.code === 0) return treeTYCommandResult;
-
-  const errorMessage =
-    treeTYCommandResult.stderr.trim() ||
-    treeTYCommandResult.stdout.trim() ||
-    `treety exited with status ${treeTYCommandResult.code}`;
-
-  throw new Error(errorMessage);
-}
-
-/**
- * @param {string} commandName
- * @param {string[]} commandArguments
- * @returns {CommandResult}
- */
-function runCommandSynchronously(commandName, commandArguments) {
-  const commandResult = childProcess.spawnSync(commandName, commandArguments, {
+/** @param {string[]} commandArguments */
+export function runTreeTY(commandArguments) {
+  const commandResult = childProcess.spawnSync("treety", commandArguments, {
     encoding: "utf8",
+    timeout: 2500,
   });
 
   if (commandResult.error) throw commandResult.error;
+  if (commandResult.status !== 0) throw new Error(commandResult.stderr.trim() || "TreeTY command failed.");
 
-  return {
-    code: commandResult.status ?? 1,
-    stderr: commandResult.stderr ?? "",
-    stdout: commandResult.stdout ?? "",
-  };
-}
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, unknown>}
- */
-function getValueIsRecord(value) {
-  return typeof value === "object" && value !== null;
-}
-
-/** @param {unknown} error */
-function getErrorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
+  return commandResult.stdout.trim();
 }
 
 async function main() {
-  let codexHookInputContent = "";
+  let inputContent = "";
 
   process.stdin.setEncoding("utf8");
 
-  for await (const codexHookInputChunk of process.stdin) {
-    codexHookInputContent += codexHookInputChunk;
-  }
+  for await (const chunk of process.stdin) inputContent += chunk;
 
-  const codexHookInput = JSON.parse(codexHookInputContent);
+  const input = JSON.parse(inputContent);
 
-  if (!getValueIsRecord(codexHookInput)) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("Codex hook input must be a JSON object.");
   }
 
-  const hookOutput = runCodexHook(/** @type {CodexHookInput} */ (codexHookInput));
+  const output = await runCodexHook(input);
 
-  if (hookOutput === undefined) return;
-
-  process.stdout.write(`${JSON.stringify(hookOutput)}\n`);
+  if (output !== undefined) process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 const entryPointFilePath = process.argv[1];
