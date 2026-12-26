@@ -52,6 +52,8 @@ The `treety_link` tool takes the same selection as an optional array, for exampl
 
 Pi only reports the features you select. With attention alone, another reporter or the shell can still drive the activity indicator. With resume alone, Pi sends no work or attention reports. When you change features, Pi retires its own previous reporter if needed. It leaves other processes' registrations alone for features you omit.
 
+Compare [activity and attention across integrations](../../docs/integrations/activity-and-attention.md).
+
 ### Use a custom launcher
 
 A launcher can opt in without invoking a slash command or tool. Before starting Pi, put the real Pi session ID and desired features in the terminal's metadata. For a worker whose startup you manage, use a fragment like this in the terminal definition.

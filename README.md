@@ -271,7 +271,11 @@ VS Code reports the same close reason for its trash action and a terminal transf
 
 Historical terminals with neither creation identity nor a recovery token cannot be recovered automatically. Missing or corrupt records limit duplicate prevention. TreeTY uses the shared filesystem path supplied by the Node extension host, including storage with `file` or `vscode-userdata` URIs. If that path is unavailable, the tree remains usable and new launches are blocked. See [terminal recovery](packages/vscode/README.md#recover-terminals-after-reload) for storage scope, asynchronous title recovery, and unavailable-storage behavior.
 
-## Pi integration
+## Agent integrations
+
+An agent can ask a question and keep working. See [activity and attention](docs/integrations/activity-and-attention.md) for the expected states and what each integration reports today.
+
+### Pi integration
 
 Install the Pi extension from a stable local TreeTY checkout using its absolute path:
 
@@ -285,15 +289,15 @@ Run `/treety-link` inside a TreeTY terminal to resume the current Pi session, sh
 
 Use `/treety-unlink` or `treety_unlink` to remove the link while keeping the terminal, custom startup settings, and conversation. Update the Pi extension, CLI, and host together before selecting features. See the [Pi guide](packages/pi/README.md#link-and-unlink-sessions) for feature behavior and [custom launcher metadata](packages/pi/README.md#use-a-custom-launcher).
 
-## Codex integration
+### Codex integration
 
 Load the [TreeTY Codex plugin](packages/codex/README.md) and trust its hooks. Put the current session ID and selected features under `metadata.integrations.codex` to enable reporting without submitting a prompt. The plugin tracks work from prompt submission through completion or interruption. It also tracks manual compaction.
 
-## Claude Code integration
+### Claude Code integration
 
 Load the [TreeTY Claude Code mod](packages/claude/README.md) with `claude --plugin-dir /path/to/TreeTY/packages/claude`. Use `metadata.integrations.claude` or run `/treety-link`, `/treety-link --features activity,attention`, or `/treety-unlink` locally. Keep the mod available on resume by configuring its path in the terminal environment.
 
-## Configure an integration from a launcher
+### Configure an integration from a launcher
 
 For either plugin, use the actual session ID and the complete set of features you want. For example, an activity-only terminal keeps its launch command, working directory, and manual attention marks.
 

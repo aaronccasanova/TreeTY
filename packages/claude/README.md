@@ -46,6 +46,8 @@ Claude Code [2.1.333](https://code.claude.com/docs/en/changelog#2-1-333) introdu
 
 Each signal respects your feature selection. Activity alone preserves manual attention marks. Versions 2.1.299 through 2.1.332 fall back to main turn events. On those versions, compaction, permission prompts, and background work can be missing from the indicator.
 
+Compare [activity and attention across integrations](../../docs/integrations/activity-and-attention.md).
+
 ## Check locally
 
 Run `node --test` in this directory for simulated events and `claude plugin validate --strict .` for the installed Claude Code version's mod checks. Neither check starts a model turn.
