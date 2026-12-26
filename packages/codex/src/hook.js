@@ -9,6 +9,7 @@ import * as url from "node:url";
  *   agent_id?: string,
  *   prompt?: string,
  *   source?: string,
+ *   tool_name?: string,
  *   trigger?: string,
  * }} CodexHookInput
  */
@@ -68,6 +69,8 @@ function getIntegrationAction(input) {
       return input.source === "compact" ? undefined : "start";
     case "UserPromptSubmit":
       return setupPrompts.has(input.prompt ?? "") ? "link" : "busy";
+    case "PostToolUse":
+      return input.tool_name === "request_user_input_async" ? "request-attention" : undefined;
     case "PreCompact":
       return input.trigger === "manual" ? "busy" : undefined;
     case "PostCompact":

@@ -476,6 +476,16 @@ test.test("metadata controls all seven feature combinations without changing a c
 
     if (session.activity) assert.equal(session.activity.metadataPath, "/integrations/example/sessionId");
 
+    await fixture.run("attention", "clear");
+    await fixture.report("request-attention");
+
+    const requested = await fixture.readState();
+
+    assert.equal(Boolean(requested.needsAttention), features.includes("attention"));
+    assert.deepEqual(requested.sessions, busy.sessions);
+
+    await fixture.run("attention", "set");
+    await fixture.report("busy");
     await fixture.report("idle");
     assert.equal(Boolean((await fixture.readState()).needsAttention), !features.includes("attention"));
 
@@ -500,6 +510,30 @@ test.test("metadata controls all seven feature combinations without changing a c
     assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
     assert.deepEqual(await fixture.readTerminal(), terminal);
   }
+});
+
+test.test("attention requests preserve idle state and independent activity reporters", async (testContext) => {
+  const fixture = await createIntegrationFixture(testContext);
+
+  await fixture.report("link", "--cwd", "/work", ...fixture.resume);
+  const idle = await fixture.readState();
+
+  await fixture.report("request-attention");
+  assert.deepEqual(await fixture.readState(), { ...idle, needsAttention: true });
+  await fixture.report("busy");
+  assert.equal((await fixture.readState()).needsAttention, undefined);
+
+  await fixture.report("link", "--cwd", "/work", "--features", "attention", ...fixture.resume);
+  const independent = ["--reporter", "other", "--pid", "432"];
+
+  await fixture.run("activity", "register", ...independent);
+  await fixture.run("activity", "busy", ...independent);
+  const busy = await fixture.readState();
+
+  await fixture.report("request-attention");
+  assert.deepEqual(await fixture.readState(), { ...busy, needsAttention: true });
+  await fixture.report("busy");
+  assert.deepEqual(await fixture.readState(), busy);
 });
 
 test.test("metadata resume fills an empty command only for a matching explicit selection", async (testContext) => {
@@ -573,6 +607,7 @@ test.test("stale callbacks cannot revive or replace reporters, change marks, or 
   await fixture.report("link", "--cwd", "/work", ...fixture.resume);
   await fixture.report("busy");
   await fixture.report("end");
+  await fixture.report("request-attention");
   await fixture.report("complete");
   assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
   assert.equal((await fixture.readState()).needsAttention, undefined);
@@ -581,6 +616,7 @@ test.test("stale callbacks cannot revive or replace reporters, change marks, or 
   await fixture.report("busy");
   await fixture.run("metadata", "set-path", "/integrations/example/features", '["attention"]');
   await fixture.run("integration", "example", "start", "--reporter", "current", "--pid", "222");
+  await fixture.report("request-attention");
   await fixture.report("complete");
   await fixture.report("end");
 
@@ -593,6 +629,8 @@ test.test("stale callbacks cannot revive or replace reporters, change marks, or 
   await fixture.run("metadata", "set-path", "/integrations/example/sessionId", '"replacement"');
   const terminal = await fixture.readTerminal();
 
+  await fixture.run("integration", "example", "request-attention", "--reporter", "current", "--pid", "222");
+  assert.equal((await fixture.readState()).needsAttention, undefined);
   await fixture.report("busy");
   await fixture.report("complete");
   await fixture.reject("integration", "example", "unlink", ...fixture.reporter, ...fixture.resume);

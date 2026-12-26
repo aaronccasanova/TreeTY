@@ -61,7 +61,7 @@ type PiReporter =
   | { kind: "activity"; sessionId: string; attention: boolean }
   | { kind: "attention"; sessionId: string };
 
-type PiReport = "register" | "unregister" | "busy" | "idle" | "complete";
+type PiReport = "register" | "unregister" | "busy" | "idle";
 
 interface PiLinkUpdate {
   changed: boolean;
@@ -127,6 +127,15 @@ export default function registerTreeTYExtension(
 
       await operation(registeredReporter);
     });
+  };
+
+  const reportSettlement = (reporter: PiReporter, completed: boolean): Promise<void> => {
+    // Prompt callbacks can arrive after settlement. Only clear attention we requested for a prompt.
+    const interruptedAttention = uiPromptActive ? "clear" : undefined;
+
+    uiPromptActive = false;
+
+    return reportPiEvent(extensionAPI, reporter, "idle", completed ? "set" : interruptedAttention);
   };
 
   const unregisterReporter = async (piSessionId: string): Promise<void> => {
@@ -250,7 +259,7 @@ export default function registerTreeTYExtension(
   extensionAPI.registerTool({
     name: "treety_link",
     label: "Link TreeTY session",
-    description: "Link this Pi session to its TreeTY terminal. Select the complete feature set. Resume configures startup and cwd, activity reports work, and attention clears on work and marks completion. Defaults to all three.",
+    description: "Link this Pi session to its TreeTY terminal. Select the complete feature set. Resume configures startup and cwd, activity reports work, and attention marks blocking prompts and completed work. Defaults to all three.",
     parameters: {
       type: "object",
       properties: {
@@ -328,11 +337,13 @@ export default function registerTreeTYExtension(
     }));
   }
 
-  extensionAPI.on("agent_settled", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
+  extensionAPI.on("agent_settled", (event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
     // Older Pi releases allow an earlier settled handler to start another run.
     if (!extensionContext.isIdle()) return;
 
-    await reportPiEvent(extensionAPI, reporter, "complete");
+    const aborted = getValueIsRecord(event) && event.aborted === true;
+
+    await reportSettlement(reporter, !aborted);
   }));
 
   for (const eventName of ["session_compact", "session_compact_failed"] as const) {
@@ -344,23 +355,29 @@ export default function registerTreeTYExtension(
       if (eventName === "session_compact_failed" && !extensionContext.isIdle()) return;
 
       // Pi emits manual success before ctx.isIdle() becomes true.
-      await reportPiEvent(extensionAPI, reporter, eventName === "session_compact" ? "complete" : "idle");
+      await reportSettlement(reporter, eventName === "session_compact");
     }));
   }
 
-  extensionAPI.on("ui_prompt_start", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
-    if (reporter.kind !== "activity") return;
+  extensionAPI.on("ui_prompt_start", async (_event, extensionContext) => {
+    // Pi doesn't await prompt callbacks. Check before queueing so a local dialog stays local.
+    if (extensionContext.isIdle()) return;
 
-    uiPromptActive = true;
-    await reportPiEvent(extensionAPI, reporter, "idle");
-  }));
+    await runLinkedOperation(extensionContext, async (reporter) => {
+      if (extensionContext.isIdle()) return;
+
+      await reportPiEvent(extensionAPI, reporter, "idle", "set");
+
+      uiPromptActive = true;
+    });
+  });
 
   extensionAPI.on("ui_prompt_end", (_event, extensionContext) => runLinkedOperation(extensionContext, async (reporter) => {
-    if (reporter.kind !== "activity") return;
+    if (!uiPromptActive) return;
 
     uiPromptActive = false;
 
-    if (extensionContext.isIdle()) return;
+    if (extensionContext.isIdle()) return reportPiEvent(extensionAPI, reporter, "idle", "clear");
 
     await reportPiEvent(extensionAPI, reporter, "busy");
   }));
@@ -505,6 +522,7 @@ async function reportPiEvent(
   extensionAPI: PiExtensionAPI,
   reporter: PiReporter,
   event: PiReport,
+  idleAttention?: "set" | "clear",
 ): Promise<void> {
   const reporterArguments = [
     "--reporter",
@@ -516,19 +534,19 @@ async function reportPiEvent(
   ];
 
   if (reporter.kind === "attention") {
-    if (event === "idle") return;
+    const action = event === "busy" ? "clear" : event === "idle" ? idleAttention : event;
 
-    const action = event === "busy" ? "clear" : event === "complete" ? "set" : event;
+    if (!action) return;
 
     await runTreeTYCommand(extensionAPI, ["attention", "report", action, ...reporterArguments]);
 
     return;
   }
 
-  const activityArguments = ["activity", event === "complete" ? "idle" : event, ...reporterArguments];
+  const activityArguments = ["activity", event, ...reporterArguments];
 
   if (event === "busy" && !reporter.attention) activityArguments.push("--attention", "preserve");
-  if (event === "complete" && reporter.attention) activityArguments.push("--attention", "set");
+  if (idleAttention && reporter.attention) activityArguments.push("--attention", idleAttention);
 
   await runTreeTYCommand(extensionAPI, activityArguments);
 }

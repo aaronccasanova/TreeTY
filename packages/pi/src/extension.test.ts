@@ -374,6 +374,7 @@ test.test("a failed attention cleanup can be retried without old callbacks or a 
 test.test("dropping a reporter during a prompt does not suppress later work", async () => {
   await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
     await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("ui_prompt_start");
     await extensionHarness.invokeCommand("treety-link", "--features resume");
     await extensionHarness.emitEvent("ui_prompt_end");
@@ -421,18 +422,21 @@ test.test("linking a replacement session without resume preserves the previous m
   });
 });
 
-test.test("attention-only links ignore prompt transitions", async () => {
+test.test("attention-only links mark blocking prompts and clear them when work resumes", async () => {
   await withTreeTYExtension({}, async (extensionHarness) => {
     await extensionHarness.invokeCommand("treety-link", "--features attention");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.emitEvent("ui_prompt_end");
     await extensionHarness.emitEvent("agent_start");
     await extensionHarness.emitEvent("ui_prompt_start");
     await extensionHarness.emitEvent("ui_prompt_end");
-    await extensionHarness.emitEvent("agent_settled");
+    await extensionHarness.emitEvent("agent_settled", { aborted: true });
 
     assert.deepEqual(extensionHarness.getReporterCommands(), [
       getAttentionReportCommand("register"),
       getAttentionReportCommand("clear"),
       getAttentionReportCommand("set"),
+      getAttentionReportCommand("clear"),
     ]);
   });
 });
@@ -911,21 +915,26 @@ test.test("manual compaction failure cannot idle a new run started by an earlier
   });
 });
 
-test.test("an interrupted run settles idle, while an earlier handler's continuation stays busy", async () => {
+test.test("an interrupted run returns to idle without marking completion or idling a continuation", async () => {
   await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
     await extensionHarness.emitEvent("session_start");
     await extensionHarness.emitEvent("agent_start");
-    await extensionHarness.emitEvent("agent_settled", { isIdle: false });
+    await extensionHarness.emitEvent("agent_settled", { aborted: true, isIdle: false });
 
     assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("busy"));
 
     await extensionHarness.emitEvent("agent_settled", { aborted: true });
 
+    assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle"));
+
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("agent_settled", { aborted: false });
+
     assert.deepEqual(extensionHarness.treeTYCommands.at(-1), getActivityCommand("idle", "set"));
   });
 });
 
-test.test("a blocking UI prompt waits idle and resumes busy without inventing completion attention", async () => {
+test.test("only a blocking prompt during work requests attention and resumes busy on close", async () => {
   await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
     await extensionHarness.emitEvent("session_start");
     await extensionHarness.emitEvent("agent_start");
@@ -936,12 +945,82 @@ test.test("a blocking UI prompt waits idle and resumes busy without inventing co
     await extensionHarness.emitEvent("ui_prompt_start");
     await extensionHarness.emitEvent("ui_prompt_end");
 
-    assert.deepEqual(extensionHarness.treeTYCommands.slice(1), [
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
       getActivityCommand("register"),
       getActivityCommand("busy"),
-      getActivityCommand("idle"),
+      getActivityCommand("idle", "set"),
       getActivityCommand("busy"),
       getActivityCommand("idle", "set"),
+    ]);
+  });
+});
+
+for (const aborted of [true, false]) {
+  test.test(`a late prompt close preserves the ${aborted ? "interruption" : "completion"} state`, async () => {
+    await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
+      await extensionHarness.emitEvent("session_start");
+      await extensionHarness.emitEvent("agent_start");
+      await extensionHarness.emitEvent("ui_prompt_start");
+      await extensionHarness.emitEvent("agent_settled", { aborted });
+      await extensionHarness.emitEvent("ui_prompt_end");
+
+      assert.deepEqual(extensionHarness.getReporterCommands(), [
+        getActivityCommand("register"),
+        getActivityCommand("busy"),
+        getActivityCommand("idle", "set"),
+        getActivityCommand("idle", aborted ? "clear" : "set"),
+      ]);
+    });
+  });
+}
+
+test.test("an activity-only interruption during a prompt preserves manual attention", async () => {
+  await withTreeTYExtension({}, async (extensionHarness) => {
+    await extensionHarness.invokeCommand("treety-link", "--features activity");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.emitEvent("agent_settled", { aborted: true });
+    await extensionHarness.emitEvent("ui_prompt_end");
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy", "preserve"),
+      getActivityCommand("idle"),
+      getActivityCommand("idle"),
+    ]);
+  });
+});
+
+test.test("a local dialog queued before work starts cannot mark or suppress the new run", async () => {
+  await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+
+    await Promise.all([
+      extensionHarness.emitEvent("ui_prompt_start"),
+      extensionHarness.emitEvent("ui_prompt_end"),
+      extensionHarness.emitEvent("agent_start"),
+    ]);
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy"),
+    ]);
+  });
+});
+
+test.test("a prompt that closes after work stops clears its mark without restarting activity", async () => {
+  await withTreeTYExtension({ node: createLinkedNode() }, async (extensionHarness) => {
+    await extensionHarness.emitEvent("session_start");
+    await extensionHarness.emitEvent("agent_start");
+    await extensionHarness.emitEvent("ui_prompt_start");
+    await extensionHarness.emitEvent("ui_prompt_end", { isIdle: true });
+    await extensionHarness.emitEvent("agent_settled", { aborted: true });
+
+    assert.deepEqual(extensionHarness.getReporterCommands(), [
+      getActivityCommand("register"),
+      getActivityCommand("busy"),
+      getActivityCommand("idle", "set"),
+      getActivityCommand("idle", "clear"),
       getActivityCommand("idle"),
     ]);
   });
@@ -1233,7 +1312,7 @@ function getAttentionReportCommand(action: "register" | "clear" | "set" | "unreg
 
 function getActivityCommand(
   activity: "register" | "busy" | "idle" | "unregister",
-  attention?: "set" | "preserve",
+  attention?: "set" | "clear" | "preserve",
 ): string[] {
   const activityCommand = [
     "treety", "activity", activity, "--reporter", piSessionId,

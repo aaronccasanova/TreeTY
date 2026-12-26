@@ -146,7 +146,7 @@ const commandDefinitions: Record<string, CommandDefinition> = {
       "integration <key> link --reporter <id> --cwd <path> [--features <list>] [options] -- <resume-command> [args...]",
       "integration <key> unlink --reporter <id> [options] -- <resume-command> [args...]",
       "integration <key> start --reporter <id> [options] [-- <resume-command> [args...]]",
-      "integration <key> <busy|idle|complete|cancel|end> --reporter <id> [options]",
+      "integration <key> <busy|idle|request-attention|complete|cancel|end> --reporter <id> [options]",
     ],
     optionNames: ["--config", "--global", "--node", "--session", "--reporter", "--pid", "--cwd", "--features"],
     notes: "Use the same long-lived --pid for all events. Defaults to the parent process when invoked directly.",

@@ -34,7 +34,9 @@ Start the matching session with `codex resume <codex-session-id>`. No setup prom
 
 - **Resume** fills an empty startup command with `codex resume <id>` when the session starts with resume explicitly selected. An existing launcher stays in place. A launcher that needs to open a specific session on the first launch must supply its own command.
 - **Activity** reports busy on prompt submission and idle on stop or interruption. Automatic compaction leaves the turn running. Manual compaction has its own busy and completion events.
-- **Attention** clears the mark when work begins and sets it on completion. Interruptions leave the mark alone. Activity without attention preserves manual marks.
+- **Attention** clears the mark when work begins and sets it on completion or an asynchronous question. Interruptions leave the mark alone. Activity without attention preserves manual marks.
+
+When Codex uses `request_user_input_async`, the [PostToolUse hook](https://developers.openai.com/codex/hooks/#posttooluse) requests attention while work continues. The next `UserPromptSubmit`, including an answer, clears the mark. Skipping a question without submitting anything can leave the mark in place. This hook ignores other tools and subagent calls.
 
 Codex approval prompts currently count as busy. [PermissionRequest](https://developers.openai.com/codex/hooks/#permissionrequest) runs before a prompt may appear. Other hooks can resolve the request without showing it. Codex doesn't expose a corresponding hook when you answer, and a tool result can arrive much later. The plugin leaves the turn running until a known stop or interruption.
 

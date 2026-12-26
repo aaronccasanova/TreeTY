@@ -61,6 +61,38 @@ test.test("maps only top-level work and manual compaction to lifecycle reports",
   ]);
 });
 
+test.test("only a top-level asynchronous question requests attention before the next submission", () => {
+  /** @type {string[][]} */
+  const commands = [];
+  const question = { ...input, hook_event_name: "PostToolUse", tool_name: "request_user_input_async" };
+  const events = [
+    { ...question, tool_name: "request_user_input" },
+    { ...question, tool_name: "mcp__example__request_user_input_async" },
+    { ...question, hook_event_name: "PermissionRequest" },
+    { ...question, agent_id: "child" },
+    question,
+    { ...input, prompt: "answer" },
+  ];
+
+  for (const event of events) {
+    const response = runCodexHook(event, {
+      environment,
+      runCommand(commandArguments) {
+        commands.push(commandArguments);
+
+        return "";
+      },
+    });
+
+    assert.equal(response, undefined);
+  }
+
+  assert.deepEqual(commands, [
+    ["integration", "codex", "request-attention", ...reporter],
+    ["integration", "codex", "busy", ...reporter],
+  ]);
+});
+
 test.test("intercepts the existing explicit setup hook locally, including on failure", () => {
   for (const prompt of ["$treety-codex:treety-setup", "$treety-setup", "/treety-setup"]) {
     const response = runCodexHook({ ...input, prompt }, {
@@ -111,7 +143,13 @@ test.test("never treats ordinary prompts or missing runtime context as setup", (
 test.test("loads the command hooks and writes the required stop JSON", () => {
   const hooks = JSON.parse(fs.readFileSync(new URL("../hooks/hooks.json", import.meta.url), "utf8")).hooks;
 
-  for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "Interrupt", "SessionEnd", "PreCompact", "PostCompact"]) {
+  assert.equal(hooks.PostToolUse[0].matcher, "^request_user_input_async$");
+
+  const events = [
+    "SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt", "SessionEnd", "PreCompact", "PostCompact",
+  ];
+
+  for (const event of events) {
     assert.equal(hooks[event][0].hooks[0].command, 'exec node "${PLUGIN_ROOT}/src/hook.js"');
   }
 

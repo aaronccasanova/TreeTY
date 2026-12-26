@@ -38,11 +38,13 @@ Both commands run locally without a model turn.
 
 ## Activity and attention
 
-Claude Code [2.1.333](https://code.claude.com/docs/en/changelog#2-1-333) introduced `session.state`. TreeTY follows that status for the whole session.
+Claude Code [2.1.333](https://code.claude.com/docs/en/changelog#2-1-333) introduced `session.state`. TreeTY follows that status once a turn or manual `/compact` starts. Running `/treety-link` or opening `/model` at rest doesn't request attention.
 
-- Work, including manual compaction and background agents, shows as busy and clears attention.
-- When Claude Code waits for your input, TreeTY shows idle and requests attention. Resuming work or cancelling the prompt clears the mark.
+- Work shows as busy and clears attention. When Claude Code waits for input, TreeTY requests attention. Resuming work clears the mark.
+- When a question opens, TreeTY checks the status of background agents it saw start. If any are still running, the terminal stays busy. When the last one finishes, the terminal goes idle and the unanswered question stays marked. If Claude Code reports only that the session is waiting, TreeTY shows idle even if other work continues.
 - After one second of continuous idle time, TreeTY marks completion. This delay keeps brief gaps before follow-up work from triggering a notification. An interrupted turn goes idle without a completion mark.
+
+When Claude Code reports an interruption during a prompt, TreeTY clears the prompt's mark. Claude Code 2.1.335 and later can report a denied permission through the [Interrupt hook](https://code.claude.com/docs/en/hooks#interrupt). The [built-in guard](https://code.claude.com/docs/en/plugins/mods/events#handle-the-settings-hook-events) can suppress this event. If pressing Esc produces only a normal answer, TreeTY leaves the result marked for review.
 
 Each signal respects your feature selection. Activity alone preserves manual attention marks. Versions 2.1.299 through 2.1.332 fall back to main turn events. On those versions, compaction, permission prompts, and background work can be missing from the indicator.
 

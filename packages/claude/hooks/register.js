@@ -6,6 +6,8 @@ export function register(on) {
   let reportedStatus;
   let pendingIdle;
   const reports = { pending: Promise.resolve() };
+  const backgroundAgentIds = new Set();
+  const runningDuringWait = new Set();
 
   function cancelIdle() {
     pendingIdle?.cancel();
@@ -14,8 +16,22 @@ export function register(on) {
 
   function resetReporting() {
     cancelIdle();
+    backgroundAgentIds.clear();
+    runningDuringWait.clear();
     interrupted = false;
     reportedStatus = undefined;
+  }
+
+  function beginWork() {
+    cancelIdle();
+    interrupted = false;
+
+    if (reportedStatus === "busy") return false;
+
+    runningDuringWait.clear();
+    reportedStatus = "busy";
+
+    return true;
   }
 
   on("session.start", async ($, event, next) => {
@@ -43,6 +59,11 @@ export function register(on) {
     if (next.event !== "session.state") return next(event);
 
     hasSessionState = true;
+
+    // Local dialogs and commands also change session state. Only a turn or
+    // manual compaction starts work that can request attention.
+    if (!reportedStatus) return next(event);
+
     cancelIdle();
 
     const sessionId = await $.session.id();
@@ -62,45 +83,77 @@ export function register(on) {
 
         if (interrupted) action = reportedStatus === "waiting" ? "cancel" : "idle";
 
-        pendingIdle = undefined;
-        reportedStatus = "idle";
+        resetReporting();
         await report($, reports, action, sessionId);
       });
 
       pendingIdle = timer;
-    } else if (event.status === "busy" || event.status === "waiting") {
-      interrupted = false;
+    } else if (event.status === "busy" && reportedStatus !== "busy") {
+      runningDuringWait.clear();
+      reportedStatus = "busy";
+      await report($, reports, "busy", sessionId);
+    } else if (event.status === "waiting" && reportedStatus !== "waiting") {
+      reportedStatus = "waiting";
 
-      if (reportedStatus !== event.status) {
-        reportedStatus = event.status;
-        await report($, reports, event.status === "busy" ? "busy" : "complete", sessionId);
+      // Session-wide waiting can overlap work in a background agent.
+      if (backgroundAgentIds.size) {
+        const agents = await getAgents($);
+
+        if (reportedStatus !== "waiting" || pendingIdle) return next(event);
+
+        for (const agent of agents) {
+          if (agent.status === "running" && backgroundAgentIds.has(agent.id)) runningDuringWait.add(agent.id);
+        }
       }
+
+      await report($, reports, runningDuringWait.size ? "request-attention" : "complete", sessionId);
     }
 
     return next(event);
   });
 
+  on("command.run", { command: "compact" }, async ($, event, next) => {
+    if (hasSessionState && beginWork()) await report($, reports, "busy");
+
+    return next(event);
+  });
+
+  on("agent.spawn", async ($, event, next) => {
+    const result = await next(event);
+
+    if (hasSessionState && event.background && result.agentId) backgroundAgentIds.add(result.agentId);
+
+    return result;
+  });
+
   on("turn.start", async ($, event, next) => {
-    if (event.agentId) return next(event);
+    if (event.agentId && (!hasSessionState || reportedStatus === "waiting")) return next(event);
 
-    interrupted = false;
-    cancelIdle();
+    if (beginWork()) await report($, reports, "busy");
 
-    if (!hasSessionState) {
-      reportedStatus = "busy";
-      await report($, reports, "busy");
-    }
+    return next(event);
+  });
+
+  // A denied permission can end a turn as an answer without a session.stop.
+  on("classic.*", { hook_event_name: "Interrupt" }, ($, event, next) => {
+    if (next.event === "classic.Interrupt") interrupted = true;
 
     return next(event);
   });
 
   on("turn.complete", async ($, event, next) => {
-    if (event.agentId) return next(event);
+    if (event.agentId) {
+      backgroundAgentIds.delete(event.agentId);
+
+      if (runningDuringWait.delete(event.agentId) && !runningDuringWait.size) await report($, reports, "idle");
+
+      return next(event);
+    }
 
     if (event.isAborted || event.reason === "aborted") interrupted = true;
 
     if (!hasSessionState) {
-      reportedStatus = "idle";
+      reportedStatus = undefined;
       await report($, reports, interrupted ? "idle" : "complete");
     }
 
@@ -145,6 +198,15 @@ function report($, reports, action, sessionId, features) {
   reports.pending = reports.pending.then(() => runTreeTY($, action, sessionId, features));
 
   return reports.pending;
+}
+
+async function getAgents($) {
+  try {
+    return (await $.agent.list()) ?? [];
+  } catch {
+    // Without separate evidence of work, follow the session status.
+    return [];
+  }
 }
 
 async function getSessionStatus($) {

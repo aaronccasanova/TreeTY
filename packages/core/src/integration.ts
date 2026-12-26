@@ -20,7 +20,7 @@ export type TerminalIntegrationEvent = {
   | { action: "link"; command: TerminalCommandConfig; cwd: string; features?: string[] }
   | { action: "unlink"; command: TerminalCommandConfig }
   | { action: "start"; command?: TerminalCommandConfig; cwd?: string }
-  | { action: "busy" | "idle" | "complete" | "cancel" | "end" }
+  | { action: "busy" | "idle" | "request-attention" | "complete" | "cancel" | "end" }
 );
 
 const integrationFeatures: IntegrationFeature[] = ["resume", "activity", "attention"];
@@ -135,13 +135,19 @@ function updateIntegrationReports(
     return previous?.metadataPath === reporter.metadataPath;
   }
 
+  const previous = activity ? session.activity : session.attentionReporter;
+
+  if (action === "request-attention") {
+    if (attention && ownsReport(previous)) nodeState.needsAttention = true;
+
+    return;
+  }
+
   if (!activity && canRetire(session.activity)) delete session.activity;
   if ((!attention || activity) && canRetire(session.attentionReporter)) delete session.attentionReporter;
   if (!activity && !attention) return;
 
   // Only an explicit start or link may take a slot away from another process.
-  const previous = activity ? session.activity : session.attentionReporter;
-
   if (action !== "start" && !ownsReport(previous) && (action !== "busy" || previous)) return;
 
   if (activity) {

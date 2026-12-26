@@ -28,6 +28,20 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "^request_user_input_async$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec node \"${PLUGIN_ROOT}/src/hook.js\"",
+            "commandWindows": "node \"%PLUGIN_ROOT%\\src\\hook.js\"",
+            "timeout": 3,
+            "statusMessage": "Synchronizing TreeTY"
+          }
+        ]
+      }
+    ],
     "PreCompact": [
       {
         "matcher": "manual",
