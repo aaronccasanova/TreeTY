@@ -1,6 +1,6 @@
 {
   "name": "treety",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Link Claude Code sessions to TreeTY terminals and report activity and attention.",
   "author": {
     "name": "TreeTY",
