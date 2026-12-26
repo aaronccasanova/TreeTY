@@ -128,7 +128,7 @@ treety integration example unlink --reporter task-1 --pid 12345 -- tool resume t
 
 A launcher can supply `{"sessionId":"task-1","features":["activity"]}` at that metadata key directly. Each event checks the current link and host session. With resume explicitly selected, `start` can fill an empty startup command for future launches. Existing commands and working directories survive startup. A missing feature list enables both signals for existing links. Empty, duplicate, or unknown features disable reports.
 
-`start` registers the selected signals. `busy` begins work and clears attention if enabled. `complete` returns to idle and sets attention if enabled. Use `idle` to settle interrupted work without setting attention. `end` retires the matching process's reports and keeps the saved link. Delayed completions can't replace another process's registration.
+`start` registers the selected signals. `busy` begins work and clears attention if enabled. `complete` returns to idle and sets attention if enabled. Use `idle` to settle interrupted work while preserving attention. Use `cancel` to settle and dismiss an outstanding request for attention when that feature is enabled. `end` retires the matching process's reports and keeps the saved link. Delayed completions can't replace another process's registration.
 
 ## Report terminal activity
 

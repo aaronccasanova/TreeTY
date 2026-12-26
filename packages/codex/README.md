@@ -36,6 +36,8 @@ Start the matching session with `codex resume <codex-session-id>`. No setup prom
 - **Activity** reports busy on prompt submission and idle on stop or interruption. Automatic compaction leaves the turn running. Manual compaction has its own busy and completion events.
 - **Attention** clears the mark when work begins and sets it on completion. Interruptions leave the mark alone. Activity without attention preserves manual marks.
 
+Codex approval prompts currently count as busy. [PermissionRequest](https://developers.openai.com/codex/hooks/#permissionrequest) runs before a prompt may appear. Other hooks can resolve the request without showing it. Codex doesn't expose a corresponding hook when you answer, and a tool result can arrive much later. The plugin leaves the turn running until a known stop or interruption.
+
 Existing links with only a session ID keep their startup settings and enable both signals. Invalid lists disable reports. An enabled hook needs the TreeTY terminal environment and a stable parent process. The POSIX hook uses `exec` to retain the Codex process as the reporter across events. Windows hook shells and shared remote servers haven't been verified.
 
 ## Link or unlink from the terminal

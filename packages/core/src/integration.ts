@@ -20,7 +20,7 @@ export type TerminalIntegrationEvent = {
   | { action: "link"; command: TerminalCommandConfig; cwd: string; features?: string[] }
   | { action: "unlink"; command: TerminalCommandConfig }
   | { action: "start"; command?: TerminalCommandConfig; cwd?: string }
-  | { action: "busy" | "idle" | "complete" | "end" }
+  | { action: "busy" | "idle" | "complete" | "cancel" | "end" }
 );
 
 const integrationFeatures: IntegrationFeature[] = ["resume", "activity", "attention"];
@@ -151,7 +151,7 @@ function updateIntegrationReports(
   }
 
   if (!attention) return;
-  if (action === "busy") delete nodeState.needsAttention;
+  if (action === "busy" || action === "cancel") delete nodeState.needsAttention;
   if (action === "complete") nodeState.needsAttention = true;
 }
 

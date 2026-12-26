@@ -605,7 +605,7 @@ async function runIntegrationCommand(context: TreeConfigCommandContext): Promise
     event = { key, action, reporter, command };
   } else if (action === "start") {
     event = { key, action, reporter, command, cwd };
-  } else if (action === "busy" || action === "idle" || action === "complete" || action === "end") {
+  } else if (action === "busy" || action === "idle" || action === "complete" || action === "cancel" || action === "end") {
     if (command) throw new Error("Work reports do not accept startup commands.");
 
     event = { key, action, reporter };

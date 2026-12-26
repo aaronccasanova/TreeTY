@@ -1,6 +1,6 @@
 # TreeTY mod for Claude Code
 
-Use Claude Code 2.1.299 or later with [mods enabled](https://code.claude.com/docs/en/plugins/mods/overview) and the matching TreeTY CLI on `PATH`. The mod calls `treety` directly. It sends no prompt or assistant text to TreeTY.
+Use Claude Code 2.1.333 or later for session-wide reporting, with [mods enabled](https://code.claude.com/docs/en/plugins/mods/overview) and the matching TreeTY CLI on `PATH`. The mod calls `treety` directly. It sends no prompt or assistant text to TreeTY.
 
 ## Load the mod
 
@@ -34,7 +34,17 @@ Both commands run locally without a model turn.
 - `/treety-link --features activity,attention` replaces the selection and keeps your command and working directory.
 - `/treety-unlink` removes the matching link. Unlink while resume is selected to remove the managed resume command.
 
-**Resume** on an explicit link sets the working directory and startup command to reopen this session with `claude --resume <id>`. **Activity** reports busy and idle for main conversation turns. **Attention** clears on turn start and marks completion, including failures. An interrupted turn returns to idle without marking completion. Subagent turns don't change either signal.
+**Resume** on an explicit link sets the working directory and startup command to reopen this session with `claude --resume <id>`.
+
+## Activity and attention
+
+Claude Code [2.1.333](https://code.claude.com/docs/en/changelog#2-1-333) introduced `session.state`. TreeTY follows that status for the whole session.
+
+- Work, including manual compaction and background agents, shows as busy and clears attention.
+- When Claude Code waits for your input, TreeTY shows idle and requests attention. Resuming work or cancelling the prompt clears the mark.
+- After one second of continuous idle time, TreeTY marks completion. This delay keeps brief gaps before follow-up work from triggering a notification. An interrupted turn goes idle without a completion mark.
+
+Each signal respects your feature selection. Activity alone preserves manual attention marks. Versions 2.1.299 through 2.1.332 fall back to main turn events. On those versions, compaction, permission prompts, and background work can be missing from the indicator.
 
 ## Check locally
 

@@ -1,6 +1,27 @@
+const idleDelayMs = 1000;
+
 export function register(on) {
+  let hasSessionState = false;
+  let interrupted = false;
+  let reportedStatus;
+  let pendingIdle;
+  const reports = { pending: Promise.resolve() };
+
+  function cancelIdle() {
+    pendingIdle?.cancel();
+    pendingIdle = undefined;
+  }
+
+  function resetReporting() {
+    cancelIdle();
+    interrupted = false;
+    reportedStatus = undefined;
+  }
+
   on("session.start", async ($, event, next) => {
-    await runTreeTY($, "start");
+    resetReporting();
+    hasSessionState = Boolean(await getSessionStatus($));
+    await report($, reports, "start");
 
     await $.command.register({
       name: "treety-link",
@@ -16,24 +37,79 @@ export function register(on) {
     return next(event);
   });
 
+  // An unknown literal event prevents older builds from loading the whole mod.
+  on("session.*", async ($, event, next) => {
+    if (next.event === "session.stop" && event.isTurnRunning) interrupted = true;
+    if (next.event !== "session.state") return next(event);
+
+    hasSessionState = true;
+    cancelIdle();
+
+    const sessionId = await $.session.id();
+
+    if (event.status === "idle") {
+      // A background result can start another turn just after idle. The abort
+      // flag can also arrive after idle, in the main turn's completion event.
+      const timer = $.clock.after(idleDelayMs, async () => {
+        await reports.pending;
+
+        const status = await getSessionStatus($);
+        const currentSessionId = await $.session.id();
+
+        if (pendingIdle !== timer || sessionId !== currentSessionId || (status && status !== "idle")) return;
+
+        let action = "complete";
+
+        if (interrupted) action = reportedStatus === "waiting" ? "cancel" : "idle";
+
+        pendingIdle = undefined;
+        reportedStatus = "idle";
+        await report($, reports, action, sessionId);
+      });
+
+      pendingIdle = timer;
+    } else if (event.status === "busy" || event.status === "waiting") {
+      interrupted = false;
+
+      if (reportedStatus !== event.status) {
+        reportedStatus = event.status;
+        await report($, reports, event.status === "busy" ? "busy" : "complete", sessionId);
+      }
+    }
+
+    return next(event);
+  });
+
   on("turn.start", async ($, event, next) => {
-    if (!event.agentId) await runTreeTY($, "busy");
+    if (event.agentId) return next(event);
+
+    interrupted = false;
+    cancelIdle();
+
+    if (!hasSessionState) {
+      reportedStatus = "busy";
+      await report($, reports, "busy");
+    }
 
     return next(event);
   });
 
   on("turn.complete", async ($, event, next) => {
-    if (!event.agentId) {
-      const interrupted = event.isAborted || event.reason === "aborted";
+    if (event.agentId) return next(event);
 
-      await runTreeTY($, interrupted ? "idle" : "complete");
+    if (event.isAborted || event.reason === "aborted") interrupted = true;
+
+    if (!hasSessionState) {
+      reportedStatus = "idle";
+      await report($, reports, interrupted ? "idle" : "complete");
     }
 
     return next(event);
   });
 
   on("session.end", async ($, event, next) => {
-    await runTreeTY($, "end", event.sessionId);
+    resetReporting();
+    await report($, reports, "end", event.sessionId);
 
     return next(event);
   });
@@ -46,31 +122,50 @@ export function register(on) {
       return { text: "Usage: /treety-link [--features resume,activity,attention]", isTextDisplayOnly: true };
     }
 
-    const text = await runTreeTY($, "link", undefined, features?.[1]);
+    const result = await report($, reports, "link", undefined, features?.[1]);
 
-    return { text, isTextDisplayOnly: true };
+    if (result.success) resetReporting();
+
+    return { text: result.text, isTextDisplayOnly: true };
   });
 
   on("command.run", { command: "treety-unlink" }, async ($, event) => {
     if (event.args.trim()) return { text: "Usage: /treety-unlink", isTextDisplayOnly: true };
 
-    const text = await runTreeTY($, "unlink");
+    const result = await report($, reports, "unlink");
 
-    return { text, isTextDisplayOnly: true };
+    if (result.success) resetReporting();
+
+    return { text: result.text, isTextDisplayOnly: true };
   });
 }
 
-async function runTreeTY($, action, endingSessionId, features) {
+// Timer callbacks and lifecycle hooks can overlap. Keep their CLI writes in order.
+function report($, reports, action, sessionId, features) {
+  reports.pending = reports.pending.then(() => runTreeTY($, action, sessionId, features));
+
+  return reports.pending;
+}
+
+async function getSessionStatus($) {
+  try {
+    return (await $.session.info()).state?.status;
+  } catch {
+    return undefined;
+  }
+}
+
+async function runTreeTY($, action, eventSessionId, features) {
   try {
     if (
       !(await $.env.get("TREETY_CONFIG_FILE")) ||
       !(await $.env.get("TREETY_NODE_ID")) ||
       !(await $.env.get("TREETY_SESSION_ID"))
     ) {
-      return "Run this command in a TreeTY terminal.";
+      return { success: false, text: "Run this command in a TreeTY terminal." };
     }
 
-    const sessionId = endingSessionId ?? await $.session.id();
+    const sessionId = eventSessionId ?? await $.session.id();
     const command = ["treety", "integration", "claude", action, "--reporter", sessionId];
 
     let hookEnvironment;
@@ -93,11 +188,11 @@ async function runTreeTY($, action, endingSessionId, features) {
     const commandResult = await $.process.run(command, { timeoutMs: 3000 });
 
     if (commandResult.exitCode !== 0) {
-      return commandResult.stderr.trim() || "TreeTY command failed.";
+      return { success: false, text: commandResult.stderr.trim() || "TreeTY command failed." };
     }
 
-    return commandResult.stdout.trim();
+    return { success: true, text: commandResult.stdout.trim() };
   } catch {
-    return "Couldn't reach TreeTY. Check that the current treety CLI is on PATH.";
+    return { success: false, text: "Couldn't reach TreeTY. Check that the current treety CLI is on PATH." };
   }
 }

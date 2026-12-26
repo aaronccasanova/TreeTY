@@ -488,6 +488,14 @@ test.test("metadata controls all seven feature combinations without changing a c
     assert.equal(Boolean(complete.needsAttention), features.includes("attention"));
     assert.equal(complete.sessions!["host-session"]?.activity?.state, features.includes("activity") ? "idle" : undefined);
 
+    await fixture.run("attention", "set");
+    await fixture.report("cancel");
+
+    const cancelled = await fixture.readState();
+
+    assert.equal(Boolean(cancelled.needsAttention), !features.includes("attention"));
+    assert.equal(cancelled.sessions!["host-session"]?.activity?.state, features.includes("activity") ? "idle" : undefined);
+
     await fixture.report("end");
     assert.deepEqual((await fixture.readState()).sessions!["host-session"], {});
     assert.deepEqual(await fixture.readTerminal(), terminal);
